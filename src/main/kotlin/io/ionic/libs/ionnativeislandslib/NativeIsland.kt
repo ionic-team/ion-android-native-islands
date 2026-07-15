@@ -12,7 +12,7 @@ import android.view.View
 interface NativeIsland {
     val view: View
 
-    /** OVERLAY island (§6.1): composites ABOVE the WebView (glass sheet). Type-level. */
+    /** OVERLAY island: composites ABOVE the WebView (glass sheet). Type-level. */
     val overlay: Boolean get() = false
 
     fun command(method: String, params: Map<String, Any?>)

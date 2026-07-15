@@ -9,7 +9,7 @@ import android.widget.ImageView
 import java.io.File
 
 /**
- * Snapshot-first cold start (docs/ARCHITECTURE.md §5.6, task 32): persist a compressed frame of the composed
+ * Snapshot-first cold start: persist a compressed frame of the composed
  * scene when the app pauses; at the NEXT launch the host activity shows it as a full-window overlay
  * IMMEDIATELY (before the WebView has painted anything), and the plugin fades it out once the first
  * ledger has applied — killing Capacitor's blank-flash / island pop-in beat.

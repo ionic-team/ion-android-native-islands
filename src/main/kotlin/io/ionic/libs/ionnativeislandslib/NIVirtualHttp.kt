@@ -8,7 +8,7 @@ import java.util.concurrent.TimeUnit
 import org.json.JSONObject
 
 /**
- * T1 — virtual HTTP (docs/ARCHITECTURE.md §5.5), Android backend. The web calls standard `fetch()` against the
+ * T1 — virtual HTTP, Android backend. The web calls standard `fetch()` against the
  * virtual origin `https://ni.internal/…`; `shouldInterceptRequest` (wired in the app's MainActivity —
  * interception is a WebViewClient concern, which only the host app owns) routes it here, in-process,
  * no socket. Every call shows in the chrome://inspect Network panel with status/timing/body.

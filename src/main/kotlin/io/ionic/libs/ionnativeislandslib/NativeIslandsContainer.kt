@@ -30,7 +30,7 @@ data class IslandComponentK(
     val z: Int,
     val interactive: Boolean,
     val active: Boolean,
-    /** Composites ABOVE the WebView (overlay island, §6.1 — the glass sheet). */
+    /** Composites ABOVE the WebView (overlay island, the glass sheet). */
     val overlay: Boolean = false,
     /** `rect` is in VIEWPORT coords (fixed/sticky web ancestry) — pin, never translate. */
     val fixedPos: Boolean = false,
@@ -56,7 +56,7 @@ class NativeIslandsContainer(context: Context) : FrameLayout(context) {
     private var webView: WebView? = null
     private val hosts = LinkedHashMap<String, View>()
     private val docRects = HashMap<String, IslandRectK>()
-    /** OVERLAY islands (§6.1): hosted ABOVE the WebView child. In-flow overlays still translate
+    /** OVERLAY islands: hosted ABOVE the WebView child. In-flow overlays still translate
      *  with scroll via docRects; `fixedIds` are viewport-pinned and skipped in repositionAll. */
     private val overlayIds = HashSet<String>()
     private val fixedIds = HashSet<String>()
@@ -71,7 +71,7 @@ class NativeIslandsContainer(context: Context) : FrameLayout(context) {
     private var lastWebScale = 1f
     private var scaleObserver: ViewTreeObserver.OnPreDrawListener? = null
     private var systemGestureInsets = NISystemGestureInsets()
-    // Native bleed epsilon (§4.2): render each island a hair LARGER than its knockout rect so the
+    // Native bleed epsilon: render each island a hair LARGER than its knockout rect so the
     // opaque native always covers the web clip-path's anti-aliased boundary — otherwise a ~1px seam
     // (web edge / map leaking through) shows where web meets a native. Hit-testing still uses the
     // true rect (screenRectOf), so this only affects painting.
@@ -151,7 +151,7 @@ class NativeIslandsContainer(context: Context) : FrameLayout(context) {
         }
         if (overlay) {
             overlayIds.add(id)
-            addView(view, LayoutParams(1, 1)) // appended = ABOVE the WebView (§6.1 overlay sheet)
+            addView(view, LayoutParams(1, 1)) // appended = ABOVE the WebView (overlay sheet)
         } else {
             addView(view, 0, LayoutParams(1, 1)) // index 0 = below the WebView
         }
@@ -261,7 +261,7 @@ class NativeIslandsContainer(context: Context) : FrameLayout(context) {
                 fixedIds.remove(c.id)
                 continue
             }
-            // OVERLAY hosts (§6.1) sit above the WebView. No bleed (no knockout seam to cover).
+            // OVERLAY hosts sit above the WebView. No bleed (no knockout seam to cover).
             // Fixed ones pin to the viewport rect once and never translate with scroll.
             if (c.id in overlayIds) {
                 host.visibility = View.VISIBLE
