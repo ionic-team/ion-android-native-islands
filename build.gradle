@@ -53,6 +53,9 @@ android {
     }
     kotlinOptions {
         jvmTarget = '17'
+        // Java consumers implement NativeIsland directly; emit real default methods
+        // so its optional members (overlay, setViewportVisible, captureView) stay optional.
+        freeCompilerArgs += ['-Xjvm-default=all']
     }
 
     task jacocoTestReport(type: JacocoReport, dependsOn: ['testDebugUnitTest']) {

@@ -200,6 +200,18 @@ class NativeIslandsController(
     /** The one command dispatcher — shared by every transport (Capacitor call, T1 virtual
      *  HTTP, Cordova exec), so a command behaves identically whichever carried it.
      *  Completes on main. */
+    /** Publish the dispatcher on the virtual-HTTP endpoint (T1): commands arriving as
+     *  `fetch()` on the intercepted origin route into the same dispatch (and answer with
+     *  canonical wire JSON) as every other transport. Host apps own WebView interception;
+     *  this only installs the router. */
+    fun installVirtualHttpRouter() {
+        NIVirtualHttp.commandRouter = { version, contractDigest, island, type, method, params, origin, respond ->
+            dispatchCommand(version, contractDigest, island, type, method, params, origin) { result ->
+                respond(NIWireCodec.encodeToString(result))
+            }
+        }
+    }
+
     fun dispatchCommand(
         version: Int, contractDigest: String, island: String, requestedType: String,
         method: String, params: Map<String, Any?>, origin: String?,
