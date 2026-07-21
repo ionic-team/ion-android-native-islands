@@ -30,7 +30,7 @@ afterEvaluate {
                     licenses {
                         license {
                             name = 'License'
-                            url = 'https://github.com/ionic-team/ion-android-native-islands/blob/main/docs/LICENSE'
+                            url = 'https://github.com/ionic-team/ion-android-native-islands/blob/main/LICENSE'
                         }
                     }
                     developers {

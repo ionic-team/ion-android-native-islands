@@ -12,7 +12,7 @@ buildscript {
         if (System.getenv("SHOULD_PUBLISH") == "true") {
             classpath("io.github.gradle-nexus:publish-plugin:1.1.0")
         }
-        classpath 'com.android.tools.build:gradle:8.7.3'
+        classpath 'com.android.tools.build:gradle:8.13.0'
         classpath "org.jetbrains.kotlin:kotlin-gradle-plugin:$kotlin_version"
         classpath "org.jacoco:org.jacoco.core:$jacocoVersion"
     }
@@ -28,33 +28,32 @@ apply plugin: "kotlin-android"
 apply plugin: "jacoco"
 
 android {
-    namespace "io.ionic.libs.ionnativeislandslib"
-    compileSdk 36
+    namespace = "io.ionic.libs.ionnativeislandslib"
+    compileSdk = 36
 
     defaultConfig {
-        minSdk 24
-        targetSdk 36
-        versionCode 1
-        versionName "1.0"
+        minSdk = 24
+        targetSdk = 36
+        versionCode = 1
+        versionName = "1.0.0"
 
-        consumerProguardFiles "consumer-rules.pro"
-        testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
+        testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
     buildTypes {
         release {
-            minifyEnabled false
-            proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
+            minifyEnabled = false
+            proguardFiles = [getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro']
         }
     }
     compileOptions {
-        sourceCompatibility JavaVersion.VERSION_17
-        targetCompatibility JavaVersion.VERSION_17
+        sourceCompatibility = JavaVersion.VERSION_17
+        targetCompatibility = JavaVersion.VERSION_17
     }
     kotlinOptions {
         jvmTarget = '17'
         // Java consumers implement NativeIsland directly; emit real default methods
-        // so its optional members (overlay, setViewportVisible, captureView) stay optional.
+        // so lifecycle and visibility callbacks stay optional.
         freeCompilerArgs += ['-Xjvm-default=all']
     }
 
@@ -97,7 +96,7 @@ dependencies {
     implementation 'androidx.core:core-ktx:1.15.0'
 
     testImplementation 'junit:junit:4.13.2'
-    // The wire codec canonicalizes through org.json; unit tests run it on the JVM.
+    // Bridge payload validation uses org.json; unit tests run it on the JVM.
     testImplementation 'org.json:json:20250517'
 }
 

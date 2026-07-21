@@ -1,20 +1,14 @@
 # IONNativeIslandsLib
 
-The Android native library for Native Islands: real platform views composited into web
-content at arbitrary z-index. It hosts island views behind (or above) a transparent
-WebView, keeps them glued to the page through native scroll riding, routes touches to
-whichever layer owns them, and enforces a per-type command/permission policy for every
-island an app or plugin registers.
+The Android runtime for Native Islands. It places app-owned native views in a web
+document, keeps their geometry synchronized during native WebView scrolling, clips
+their declared rounded shape, preserves CSS paint order, and assigns each gesture to
+one owner at pointer-down. Transparent rounded corners remain owned by the web layer.
 
-This library is consumed by the bridge plugins (`@capacitor/native-islands`,
-`cordova-outsystems-native-islands`). Depend on it directly when a native plugin
-registers its own island types.
+Capacitor and Cordova bridge packages consume this library. App and plugin authors
+also use it to register their own native component factories.
 
 ## Installation
-
-### Gradle
-
-Add the following to your module's `build.gradle` file:
 
 ```groovy
 dependencies {
@@ -22,8 +16,7 @@ dependencies {
 }
 ```
 
-Make sure you have the appropriate Maven repository declared in your project-level
-`build.gradle` or `settings.gradle`:
+The artifact is expected from Maven Central:
 
 ```groovy
 repositories {
@@ -32,86 +25,81 @@ repositories {
 }
 ```
 
-## Usage
+## Register a native component
 
-### Registering an island
-
-An island type is a native view factory plus its command policy. Register it before the
-first page that uses it lays out — a Capacitor plugin's `load()`, a Cordova plugin's
-`initialize`, or the app's `MainActivity.onCreate` are all early enough:
+Register before the first page mounts the component, such as from a Capacitor
+plugin's `load()`, a Cordova plugin's `initialize()`, or
+`MainActivity.onCreate()`:
 
 ```kotlin
 NativeIslandsRegistry.register(
-    type = "acme.badge",
-    allowedCommands = setOf("create", "setCount", "setTheme"),
-    capability = "acme.badge",
-    permission = "acme.badge.view",
-    factory = { context, activity -> AcmeBadgeIsland(context) },
-)
-```
-
-The web side references the type from markup (`defineIsland` in the JS package); the
-host app grants `capability` and `permission` in its plugin configuration. A type whose
-permission the app has not granted degrades to its web fallback at mount — nothing
-crashes and nothing renders half-native.
-
-### Island protocol
-
-```kotlin
-class AcmeBadgeIsland(context: Context) : NativeIsland, NativeIslandEventEmitting {
-    override val view: View = BadgeView(context)
-    override var eventSink: ((String, Map<String, Any?>) -> Unit)? = null
-
-    override fun command(method: String, params: Map<String, Any?>) {
-        when (method) {
-            "create", "setCount" -> (params["count"] as? Number)?.let { view.count = it.toInt() }
-        }
-    }
-
-    override fun onResume() {}
-    override fun onPause() {}
-    override fun onDestroy() {}
+    componentName = "app.badge",
+    accessibility = NativeIslandAccessibility.WEB,
+) { context, _ ->
+    BadgeIsland(context)
 }
 ```
 
-- `NativeIslandResponding` — implement for commands that answer with a value; the
-  controller tries it first and falls through to `command` when it returns `false`.
-- `NativeIslandEventEmitting` — the controller installs `eventSink` and stamps every
-  payload with the island id, so events always reach the web as `{island, ...payload}`.
-- `TouchObserver` — receive touch coordinates at native event rate without taking
-  ownership of the gesture (a page scroll stays a page scroll).
-- `NIActivityVisibilityGate` — combine `setViewportVisible` and `onResume`/`onPause`
-  so an offscreen or backgrounded island never burns battery.
+`WEB` keeps the web fallback as the accessibility owner. Use `NATIVE` only when
+the native view intentionally owns and exposes the accessible interface. The
+matching `defineNativeIsland` call must use the same ownership (`web` is the
+default; set `accessibility: "native"` for `NATIVE`) so only one semantic face
+exists.
 
-### Container integration
-
-The bridge plugins own container installation. An embedder wiring the library directly
-binds the controller to its WebView and forwards lifecycle:
+Implement the small component contract:
 
 ```kotlin
-val controller = NativeIslandsController(security) { event, payload -> /* deliver to web */ }
-controller.bind(webView, activity)
-controller.ensureContainer()
+class BadgeIsland(context: Context) :
+    NativeIsland,
+    NativeIslandEventEmitting {
+    private val badge = BadgeView(context)
+
+    override val view: View = badge
+    override var eventSink: ((String, Map<String, Any?>) -> Unit)? = null
+
+    override fun create(properties: Map<String, Any?>) {
+        update(properties)
+    }
+
+    override fun update(properties: Map<String, Any?>) {
+        (properties["count"] as? Number)?.let {
+            badge.count = it.toInt()
+        }
+    }
+
+    override fun onDestroy() {
+        badge.release()
+    }
+}
 ```
 
-## Error handling
+The runtime accepts only `create` and `update`. It validates protocol version,
+component identity, JSON compatibility, and payload size before
+calling the component. `NativeIslandEventEmitting` is optional; emitted payloads
+are stamped with the island id.
 
-Command dispatch answers with typed codes rather than exceptions: `invalid_request`,
-`unknown_command`, `permission_denied`, `handler_failed`, `payload_too_large`,
-`unsupported_version`, `internal_error`. A failed island mount reports `islandError`
-to the web and degrades only that island.
+`onResume`, `onPause`, `onDestroy`, and `setViewportVisible` have default
+implementations. Components that own active resources should use those callbacks
+to stop work while backgrounded, offscreen, or disposed.
+
+## Errors
+
+Command failures use stable codes: `invalid_request`, `unknown_command`,
+`handler_failed`, `payload_too_large`, `unsupported_version`, and
+`internal_error`. A factory failure emits `islandError` for only the affected
+component.
 
 ## Requirements
 
-- Android SDK 24+ (scene capture requires 26+ and degrades gracefully below)
+- Android SDK 24+
 - Kotlin 1.9+
-- Java 17
+- JDK 17 or newer
 
 ## License
 
-`IONNativeIslandsLib` is available under the MIT license. See the [LICENSE](LICENSE)
-file for more info.
+MIT. See [LICENSE](LICENSE).
 
 ## Support
 
-- Report issues on the [issue tracker](https://github.com/ionic-team/ion-android-native-islands/issues)
+Report issues on the
+[issue tracker](https://github.com/ionic-team/ion-android-native-islands/issues).

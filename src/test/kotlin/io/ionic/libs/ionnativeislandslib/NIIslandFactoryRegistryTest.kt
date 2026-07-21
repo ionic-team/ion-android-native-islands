@@ -1,49 +1,41 @@
 package io.ionic.libs.ionnativeislandslib
 
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
 import org.junit.Test
 
 class NIIslandFactoryRegistryTest {
-    @Test fun missingTypeReturnsNull() {
-        assertNull(NIIslandFactoryRegistry<String>().entry("missing"))
-    }
-
-    @Test fun entryKeepsFactoryAndPolicyTogether() {
+    @Test
+    fun `registration preserves author options`() {
         val registry = NIIslandFactoryRegistry<String>()
         registry.register(
-            "engine", setOf("create", "start"), "custom.engine",
-            permission = "engine.control",
-            commandPermissions = mapOf("engine.start" to "engine.start"),
-            accessibilityOwner = "native",
-            factory = "factory-a",
+            "acme.map",
+            NativeIslandAccessibility.NATIVE,
+            true,
+            "factory",
         )
-
-        assertEquals(
-            NIIslandFactoryRegistry.Entry(
-                setOf("create", "start"), "custom.engine", "engine.control",
-                mapOf("engine.start" to "engine.start"), "native", "factory-a",
-            ),
-            registry.entry("engine"),
-        )
+        val entry = registry.entry("acme.map")
+        assertEquals(NativeIslandAccessibility.NATIVE, entry?.accessibility)
+        assertEquals(true, entry?.requiresUnobscuredSurface)
+        assertEquals("factory", entry?.factory)
     }
 
-    @Test fun reRegistrationAtomicallyReplacesTheWholeEntry() {
-        val registry = NIIslandFactoryRegistry<String>()
-        registry.register("engine", setOf("old"), "old.capability", accessibilityOwner = "web", factory = "old-factory")
-        registry.register("engine", setOf("new"), "new.capability", accessibilityOwner = "native", factory = "new-factory")
-
-        assertEquals(
-            NIIslandFactoryRegistry.Entry(setOf("new"), "new.capability", null, emptyMap(), "native", "new-factory"),
-            registry.entry("engine"),
+    @Test
+    fun `identical registration keeps first factory`() {
+        val registry = NIIslandFactoryRegistry<Any>()
+        val first = Any()
+        registry.register(
+            "acme.map",
+            NativeIslandAccessibility.WEB,
+            false,
+            first,
         )
-    }
-
-    @Test fun registrationSurvivesIndependentConsumerLifetimes() {
-        val registry = NIIslandFactoryRegistry<String>()
-        registry.register("engine", setOf("create"), "custom.engine", factory = "process-factory")
-        repeat(3) {
-            assertEquals("process-factory", registry.entry("engine")?.factory)
-        }
+        registry.register(
+            "acme.map",
+            NativeIslandAccessibility.WEB,
+            false,
+            Any(),
+        )
+        assertSame(first, registry.entry("acme.map")?.factory)
     }
 }

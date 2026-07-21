@@ -5,26 +5,24 @@ internal data class NIViewRect(
     val top: Float,
     val right: Float,
     val bottom: Float,
+    val cornerRadius: Float = 0f,
 ) {
-    fun contains(x: Float, y: Float): Boolean = x >= left && x < right && y >= top && y < bottom
+    fun contains(x: Float, y: Float): Boolean {
+        if (x < left || x >= right || y < top || y >= bottom) return false
+        val radius = cornerRadius.coerceIn(0f, minOf((right - left) / 2f, (bottom - top) / 2f))
+        if (radius == 0f) return true
+        val nearestX = x.coerceIn(left + radius, right - radius)
+        val nearestY = y.coerceIn(top + radius, bottom - radius)
+        val deltaX = x - nearestX
+        val deltaY = y - nearestY
+        return deltaX * deltaX + deltaY * deltaY <= radius * radius
+    }
 }
-
-internal data class NIViewPoint(val x: Float, val y: Float)
 
 /** Pure CSS-document to Android-view geometry shared by positioning and hit testing. */
 internal object NIContainerGeometry {
-    fun localPoint(
-        screenX: Float,
-        screenY: Float,
-        hostX: Float,
-        hostY: Float,
-        scaleX: Float,
-        scaleY: Float,
-    ): NIViewPoint {
-        val sx = scaleX.takeIf { it.isFinite() && it > 0f } ?: 1f
-        val sy = scaleY.takeIf { it.isFinite() && it > 0f } ?: 1f
-        return NIViewPoint((screenX - hostX) / sx, (screenY - hostY) / sy)
-    }
+    fun clampedCornerRadius(rect: IslandRect): Float =
+        rect.cornerRadius.coerceIn(0f, minOf(rect.width / 2f, rect.height / 2f))
 
     fun cssScale(density: Float, initialWebScale: Float, currentWebScale: Float): Float {
         val base = initialWebScale.takeIf { it.isFinite() && it > 0f } ?: 1f
@@ -33,19 +31,39 @@ internal object NIContainerGeometry {
     }
 
     fun screenRect(
-        rect: IslandRectK,
+        rect: IslandRect,
         cssScale: Float,
         scrollX: Float,
         scrollY: Float,
-        fixed: Boolean = false,
     ): NIViewRect {
-        val offsetX = if (fixed) 0f else scrollX
-        val offsetY = if (fixed) 0f else scrollY
         return NIViewRect(
-            rect.x * cssScale - offsetX,
-            rect.y * cssScale - offsetY,
-            (rect.x + rect.w) * cssScale - offsetX,
-            (rect.y + rect.h) * cssScale - offsetY,
+            rect.x * cssScale - scrollX,
+            rect.y * cssScale - scrollY,
+            (rect.x + rect.width) * cssScale - scrollX,
+            (rect.y + rect.height) * cssScale - scrollY,
+            clampedCornerRadius(rect) * cssScale,
+        )
+    }
+
+    fun intersects(
+        left: NIViewRect,
+        right: NIViewRect,
+    ): Boolean =
+        left.left < right.right &&
+            right.left < left.right &&
+            left.top < right.bottom &&
+            right.top < left.bottom
+
+    fun intersection(
+        left: NIViewRect,
+        right: NIViewRect,
+    ): NIViewRect? {
+        if (!intersects(left, right)) return null
+        return NIViewRect(
+            left = maxOf(left.left, right.left),
+            top = maxOf(left.top, right.top),
+            right = minOf(left.right, right.right),
+            bottom = minOf(left.bottom, right.bottom),
         )
     }
 }

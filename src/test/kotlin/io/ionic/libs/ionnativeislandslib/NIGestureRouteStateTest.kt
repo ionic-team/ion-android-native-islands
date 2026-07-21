@@ -8,10 +8,10 @@ class NIGestureRouteStateTest {
     @Test fun laterPointersAndMovesStayWithDownOwner() {
         val state = NIGestureRouteState<String>()
 
-        assertEquals("map", state.route(NIGestureRouteState.Action.DOWN, "map"))
-        assertEquals("map", state.route(NIGestureRouteState.Action.POINTER_DOWN, "web"))
-        assertEquals("map", state.route(NIGestureRouteState.Action.MOVE, "web"))
-        assertEquals("map", state.route(NIGestureRouteState.Action.POINTER_UP, "web"))
+        assertEquals("map", state.route(NIGestureRouteState.Action.DOWN, "map").target)
+        assertEquals("map", state.route(NIGestureRouteState.Action.POINTER_DOWN, "web").target)
+        assertEquals("map", state.route(NIGestureRouteState.Action.MOVE, "web").target)
+        assertEquals("map", state.route(NIGestureRouteState.Action.POINTER_UP, "web").target)
         assertEquals("map", state.current)
     }
 
@@ -19,7 +19,7 @@ class NIGestureRouteStateTest {
         val state = NIGestureRouteState<String>()
         state.route(NIGestureRouteState.Action.DOWN, "map")
 
-        assertEquals("map", state.route(NIGestureRouteState.Action.UP))
+        assertEquals("map", state.route(NIGestureRouteState.Action.UP).target)
         assertNull(state.current)
     }
 
@@ -27,7 +27,7 @@ class NIGestureRouteStateTest {
         val state = NIGestureRouteState<String>()
         state.route(NIGestureRouteState.Action.DOWN, "map")
 
-        assertEquals("map", state.route(NIGestureRouteState.Action.CANCEL))
+        assertEquals("map", state.route(NIGestureRouteState.Action.CANCEL).target)
         assertNull(state.current)
     }
 
@@ -36,7 +36,17 @@ class NIGestureRouteStateTest {
         state.route(NIGestureRouteState.Action.DOWN, "map")
         state.route(NIGestureRouteState.Action.CANCEL)
 
-        assertEquals("web", state.route(NIGestureRouteState.Action.DOWN, "web"))
+        assertEquals("web", state.route(NIGestureRouteState.Action.DOWN, "web").target)
         assertEquals("web", state.current)
+    }
+
+    @Test fun detachedOwnerIsSwallowedUntilGestureEnds() {
+        val state = NIGestureRouteState<String>()
+        state.route(NIGestureRouteState.Action.DOWN, "map")
+
+        assertEquals(true, state.detach("map"))
+        assertEquals(true, state.route(NIGestureRouteState.Action.MOVE).consume)
+        assertEquals(true, state.route(NIGestureRouteState.Action.UP).consume)
+        assertEquals(false, state.route(NIGestureRouteState.Action.MOVE).consume)
     }
 }

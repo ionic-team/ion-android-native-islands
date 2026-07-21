@@ -2,63 +2,114 @@ package io.ionic.libs.ionnativeislandslib
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
-import org.junit.Assert.assertNull
-import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class NIIslandLifecycleStateTest {
-    @Test fun identityCannotChangeType() {
+    @Test
+    fun `component type cannot change`() {
         val state = NIIslandLifecycleState<String>()
-        assertTrue(state.registerType("island-1", "map"))
-        assertTrue(state.registerType("island-1", "map"))
-        assertFalse(state.registerType("island-1", "camera"))
-        assertEquals("map", state.type("island-1"))
-    }
-
-    @Test fun bufferedCommandsDrainExactlyOnceInOrder() {
-        val state = NIIslandLifecycleState<Int>()
-        state.buffer("island-1", "create", 1)
-        state.buffer("island-1", "setTheme", 2)
         assertEquals(
-            listOf(NIPendingCommandK("create", 1), NIPendingCommandK("setTheme", 2)),
-            state.drain("island-1"),
+            NITypeRegistration.REGISTERED,
+            state.registerType("one", "acme.map"),
         )
-        assertTrue(state.drain("island-1").isEmpty())
+        assertEquals(
+            NITypeRegistration.MATCHED,
+            state.registerType("one", "acme.map"),
+        )
+        assertEquals(
+            NITypeRegistration.TYPE_MISMATCH,
+            state.registerType("one", "acme.camera"),
+        )
     }
 
-    @Test fun mountErrorDropsPendingAndDeduplicatesReports() {
+    @Test
+    fun `commands buffer and drain in order`() {
         val state = NIIslandLifecycleState<String>()
-        state.buffer("island-1", "create", "payload")
-        assertTrue(state.markErrored("island-1"))
-        assertFalse(state.markErrored("island-1"))
-        assertTrue(state.isErrored("island-1"))
-        assertTrue(state.drain("island-1").isEmpty())
+        state.buffer("one", "create", "first")
+        state.buffer("one", "update", "second")
+        assertEquals(
+            listOf(
+                NIPendingCommand("create", "first"),
+                NIPendingCommand("update", "second"),
+            ),
+            state.drain("one"),
+        )
+        assertEquals(emptyList<NIPendingCommand<String>>(), state.drain("one"))
     }
 
-    @Test fun resetKeepsOnlyPersistentIdentityAndDropsPageLocalState() {
+    @Test
+    fun `reset clears page state`() {
         val state = NIIslandLifecycleState<String>()
-        state.registerType("persistent", "godot")
-        state.registerType("ordinary", "map")
-        state.buffer("persistent", "create", "old-page")
-        state.markErrored("ordinary")
-        state.reset(keeping = setOf("persistent"))
-        assertEquals("godot", state.type("persistent"))
-        assertNull(state.type("ordinary"))
-        assertTrue(state.drain("persistent").isEmpty())
-        assertFalse(state.isErrored("ordinary"))
-        assertTrue(state.isAwaitingAdoption("persistent"))
-        assertTrue(state.consumeAdoption("persistent"))
-        assertFalse(state.consumeAdoption("persistent"))
+        state.registerType("one", "acme.map")
+        state.buffer("one", "create", "first")
+        state.markErrored("one")
+        state.reset()
+        assertEquals(null, state.type("one"))
+        assertFalse(state.isErrored("one"))
     }
 
-    @Test fun removingIdentityDropsEveryAssociatedState() {
+    @Test
+    fun `retain clears state for components no longer in layout`() {
         val state = NIIslandLifecycleState<String>()
-        state.registerType("island-1", "map")
-        state.buffer("island-1", "create", "payload")
-        state.markAwaitingAdoption("island-1")
-        state.removeType("island-1")
-        assertNull(state.type("island-1"))
-        assertTrue(state.drain("island-1").isEmpty())
-        assertFalse(state.isAwaitingAdoption("island-1"))
+        state.registerType("keep", "acme.map")
+        state.registerType("remove", "acme.map")
+        state.buffer("remove", "create", "pending")
+        state.markErrored("remove")
+        state.retain(setOf("keep"))
+        assertEquals("acme.map", state.type("keep"))
+        assertEquals(null, state.type("remove"))
+        assertEquals(emptyList<NIPendingCommand<String>>(), state.drain("remove"))
+        assertFalse(state.isErrored("remove"))
+    }
+
+    @Test
+    fun `tracked component types have an explicit bound`() {
+        val state = NIIslandLifecycleState<String>()
+        repeat(NIIslandLifecycleState.MAX_TRACKED_TYPES) { index ->
+            assertEquals(
+                NITypeRegistration.REGISTERED,
+                state.registerType("island-$index", "acme.map"),
+            )
+        }
+        assertEquals(
+            NITypeRegistration.CAPACITY_EXCEEDED,
+            state.registerType("overflow", "acme.map"),
+        )
+        assertEquals(null, state.type("overflow"))
+    }
+
+    @Test
+    fun `pending component id overflow is reported without retaining the command`() {
+        val state = NIIslandLifecycleState<String>()
+        repeat(NIIslandLifecycleState.MAX_PENDING_IDS) { index ->
+            assertEquals(
+                NIBufferResult.BUFFERED,
+                state.buffer("island-$index", "create", "payload"),
+            )
+        }
+        assertEquals(
+            NIBufferResult.PENDING_ID_LIMIT_EXCEEDED,
+            state.buffer("overflow", "create", "payload"),
+        )
+        assertEquals(emptyList<NIPendingCommand<String>>(), state.drain("overflow"))
+    }
+
+    @Test
+    fun `pending command overflow is reported and preserves the bounded queue`() {
+        val state = NIIslandLifecycleState<String>()
+        repeat(NIIslandLifecycleState.MAX_PENDING_PER_ID) { index ->
+            assertEquals(
+                NIBufferResult.BUFFERED,
+                state.buffer("one", "update", "payload-$index"),
+            )
+        }
+        assertEquals(
+            NIBufferResult.PENDING_COMMAND_LIMIT_EXCEEDED,
+            state.buffer("one", "update", "overflow"),
+        )
+        assertEquals(
+            NIIslandLifecycleState.MAX_PENDING_PER_ID,
+            state.drain("one").size,
+        )
     }
 }

@@ -4,17 +4,35 @@ package io.ionic.libs.ionnativeislandslib
 internal class NIGestureRouteState<T> {
     enum class Action { DOWN, POINTER_DOWN, MOVE, POINTER_UP, UP, CANCEL }
 
+    data class Route<T>(val target: T?, val consume: Boolean)
+
     var current: T? = null
         private set
+    private var orphaned = false
 
-    fun route(action: Action, downTarget: T? = null): T? {
-        if (action == Action.DOWN) current = downTarget
+    fun route(action: Action, downTarget: T? = null): Route<T> {
+        if (action == Action.DOWN) {
+            current = downTarget
+            orphaned = false
+        }
         val targetForEvent = current
-        if (action == Action.UP || action == Action.CANCEL) current = null
-        return targetForEvent
+        val consume = targetForEvent != null || orphaned
+        if (action == Action.UP || action == Action.CANCEL) {
+            current = null
+            orphaned = false
+        }
+        return Route(targetForEvent, consume)
+    }
+
+    fun detach(target: T): Boolean {
+        if (current !== target) return false
+        current = null
+        orphaned = true
+        return true
     }
 
     fun clear() {
         current = null
+        orphaned = false
     }
 }

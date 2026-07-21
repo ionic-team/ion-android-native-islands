@@ -1,15 +1,9 @@
 package io.ionic.libs.ionnativeislandslib
 
-/** Process-lifetime registry whose factory and policy are replaced/read as one atomic entry. */
 internal class NIIslandFactoryRegistry<F> {
     data class Entry<F>(
-        val allowedCommands: Set<String>,
-        val capability: String,
-        /** Permission the app must grant for this type's commands (default `custom.<type>.command`). */
-        val permission: String?,
-        /** Per-command permission overrides, keyed `<type>.<method>`. */
-        val commandPermissions: Map<String, String>,
-        val accessibilityOwner: String?,
+        val accessibility: NativeIslandAccessibility,
+        val requiresUnobscuredSurface: Boolean,
         val factory: F,
     )
 
@@ -18,17 +12,22 @@ internal class NIIslandFactoryRegistry<F> {
     @Synchronized
     fun register(
         type: String,
-        allowedCommands: Set<String>,
-        capability: String,
-        permission: String? = null,
-        commandPermissions: Map<String, String> = emptyMap(),
-        accessibilityOwner: String? = null,
+        accessibility: NativeIslandAccessibility,
+        requiresUnobscuredSurface: Boolean,
         factory: F,
     ) {
-        entries[type] = Entry(
-            allowedCommands.toSet(), capability, permission,
-            commandPermissions.toMap(), accessibilityOwner, factory,
-        )
+        val incoming = Entry(accessibility, requiresUnobscuredSurface, factory)
+        val existing = entries[type]
+        if (existing != null) {
+            require(
+                existing.accessibility == incoming.accessibility &&
+                    existing.requiresUnobscuredSurface == incoming.requiresUnobscuredSurface,
+            ) {
+                "native component '$type' is already registered with different options"
+            }
+            return
+        }
+        entries[type] = incoming
     }
 
     @Synchronized

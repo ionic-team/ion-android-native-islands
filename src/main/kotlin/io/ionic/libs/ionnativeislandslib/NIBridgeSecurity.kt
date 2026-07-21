@@ -1,109 +1,308 @@
 package io.ionic.libs.ionnativeislandslib
 
+import org.json.JSONArray
 import org.json.JSONObject
 
-class NIBridgeSecurityError(val code: String, override val message: String) : Exception(message)
+internal class NIBridgeSecurityError(
+    val code: String,
+    override val message: String,
+) : Exception(message)
 
-/** Authoritative native security boundary shared by Capacitor and virtual-HTTP dispatch. */
-class NIBridgeSecurity(
-    private val origins: Set<String>,
-    private val capabilities: Set<String>,
-    private val permissions: Set<String>,
-) {
+internal class NIBridgeSecurity {
     companion object {
         const val MAX_REQUEST_BYTES = NIBridgeContract.MAX_REQUEST_BYTES
-        const val MAX_RESPONSE_BYTES = NIBridgeContract.MAX_RESPONSE_BYTES
         const val MAX_IDENTIFIER_BYTES = NIBridgeContract.MAX_IDENTIFIER_BYTES
         const val MAX_COMMAND_BYTES = NIBridgeContract.MAX_COMMAND_BYTES
         const val PROTOCOL_VERSION = NIBridgeContract.PROTOCOL_VERSION
-        const val CONTRACT_DIGEST = NIBridgeContract.CONTRACT_DIGEST
 
         private val IDENTIFIER = Regex("^[A-Za-z_][A-Za-z0-9._:-]*$")
         private val COMMAND = Regex("^[A-Za-z][A-Za-z0-9._-]*$")
     }
 
-    fun validateActivation(type: String, origin: String?, customCapability: String? = null) {
-        validateToken(type, "island type", MAX_IDENTIFIER_BYTES, IDENTIFIER)
-        validateOrigin(origin)
-        val capability = customCapability ?: NIBridgeContract.CAPABILITIES[type] ?: "custom.$type"
-        if (capability !in capabilities) deny("permission_denied", "capability '$capability' is not enabled")
+    fun validateActivation(type: String) {
+        validateToken(type, "native component type", MAX_IDENTIFIER_BYTES, IDENTIFIER)
     }
 
     fun validateCommand(
         version: Int,
-        contractDigest: String,
         island: String,
         type: String,
         method: String,
         params: Map<String, Any?>,
-        origin: String?,
-        customCommands: Set<String>? = null,
-        customCapability: String? = null,
-        customPermission: String? = null,
-        customCommandPermissions: Map<String, String>? = null,
     ) {
         validateVersion(version)
-        validateContract(contractDigest)
-        validateToken(island, "island id", MAX_IDENTIFIER_BYTES, IDENTIFIER)
+        validateToken(island, "native component id", MAX_IDENTIFIER_BYTES, IDENTIFIER)
         validateToken(method, "command", MAX_COMMAND_BYTES, COMMAND)
-        validateActivation(type, origin, customCapability)
-        val allowed = customCommands ?: NIBridgeContract.COMMANDS[type]
-        if (allowed?.contains(method) != true) deny("unknown_command", "'$method' is not registered for island type '$type'")
-        val permission = customCommandPermissions?.get("$type.$method")
-            ?: NIBridgeContract.COMMAND_PERMISSIONS["$type.$method"]
-            ?: customPermission
-            ?: NIBridgeContract.PERMISSIONS[type]
-            ?: "custom.$type.command"
-        if (permission !in permissions) deny("permission_denied", "command '$type.$method' requires '$permission'")
-
-        val encoded = try { JSONObject(params).toString().toByteArray(Charsets.UTF_8) }
-        catch (_: Exception) { deny("invalid_request", "command params must be JSON-compatible") }
-        if (encoded.size > MAX_REQUEST_BYTES) deny("payload_too_large", "payload ${encoded.size}B exceeds ${MAX_REQUEST_BYTES}B")
-    }
-
-    fun validateResponse(result: JSONObject) {
-        val bytes = result.toString().toByteArray(Charsets.UTF_8).size
-        if (bytes > MAX_RESPONSE_BYTES) deny("payload_too_large", "response ${bytes}B exceeds ${MAX_RESPONSE_BYTES}B")
+        validateActivation(type)
+        if (method != "create" && method != "update") {
+            deny("unknown_command", "'$method' is not a supported native component command")
+        }
+        if (!params.values.all { isJsonValue(it) }) {
+            deny("invalid_request", "command params must be JSON-compatible")
+        }
+        val encoded = try {
+            JSONObject(params).toString().toByteArray(Charsets.UTF_8)
+        } catch (_: Exception) {
+            deny("invalid_request", "command params must be JSON-compatible")
+        }
+        if (encoded.size > MAX_REQUEST_BYTES) {
+            deny(
+                "payload_too_large",
+                "payload ${encoded.size}B exceeds ${MAX_REQUEST_BYTES}B",
+            )
+        }
     }
 
     fun validateOperation(
         operation: String,
         payload: JSONObject,
-        origin: String?,
-        permission: String,
         maxBytes: Int = MAX_REQUEST_BYTES,
     ) {
-        validateVersion(payload.optInt("protocolVersion", -1))
-        validateContract(payload.optString("contractDigest", ""))
+        validateVersion(strictProtocolVersion(payload))
         validateToken(operation, "operation", MAX_COMMAND_BYTES, COMMAND)
-        validateOrigin(origin)
-        if (permission !in permissions) deny("permission_denied", "operation '$operation' requires '$permission'")
-        val bytes = payload.toString().toByteArray(Charsets.UTF_8).size
-        if (bytes > maxBytes) deny("payload_too_large", "payload ${bytes}B exceeds ${maxBytes}B")
+        if (!isJsonValue(payload)) {
+            deny("invalid_request", "operation payload must be JSON-compatible")
+        }
+        val bytes = try {
+            payload.toString().toByteArray(Charsets.UTF_8).size
+        } catch (_: Exception) {
+            deny("invalid_request", "operation payload must be JSON-compatible")
+        }
+        if (bytes > maxBytes) {
+            deny("payload_too_large", "payload ${bytes}B exceeds ${maxBytes}B")
+        }
     }
 
     fun validateVersion(version: Int) {
         if (version != PROTOCOL_VERSION) {
-            deny("unsupported_version", "bridge protocol $version is unsupported; native expects $PROTOCOL_VERSION")
+            deny(
+                "unsupported_version",
+                "bridge protocol $version is unsupported; native expects $PROTOCOL_VERSION",
+            )
         }
     }
 
-    fun validateContract(digest: String) {
-        if (digest != CONTRACT_DIGEST) {
-            deny("unsupported_version", "bridge contract digest mismatch; run cap sync with matching web and native packages")
+    private fun strictProtocolVersion(payload: JSONObject): Int {
+        val value = payload.opt("protocolVersion")
+        val number = value as? Number
+            ?: deny(
+                "unsupported_version",
+                "bridge protocol is invalid; native expects $PROTOCOL_VERSION",
+            )
+        val numeric = number.toDouble()
+        if (
+            !numeric.isFinite() ||
+            numeric % 1.0 != 0.0 ||
+            numeric < Int.MIN_VALUE.toDouble() ||
+            numeric > Int.MAX_VALUE.toDouble()
+        ) {
+            deny(
+                "unsupported_version",
+                "bridge protocol is invalid; native expects $PROTOCOL_VERSION",
+            )
         }
+        return numeric.toInt()
     }
 
-    private fun validateOrigin(origin: String?) {
-        if (origin.isNullOrBlank()) deny("permission_denied", "missing web origin")
-        if (origin !in origins) deny("permission_denied", "origin '$origin' is not allowed")
-    }
-
-    private fun validateToken(value: String, kind: String, maxBytes: Int, regex: Regex) {
-        if (value.isEmpty() || value.toByteArray(Charsets.UTF_8).size > maxBytes || !regex.matches(value)) {
+    private fun validateToken(
+        value: String,
+        kind: String,
+        maxBytes: Int,
+        expression: Regex,
+    ) {
+        if (
+            value.isEmpty() ||
+            value.toByteArray(Charsets.UTF_8).size > maxBytes ||
+            !expression.matches(value)
+        ) {
             deny("invalid_request", "malformed $kind")
         }
     }
 
-    private fun deny(code: String, message: String): Nothing = throw NIBridgeSecurityError(code, message)
+    private fun isJsonValue(
+        value: Any?,
+        depth: Int = 0,
+    ): Boolean {
+        if (depth > 32) return false
+        return when (value) {
+            null, JSONObject.NULL -> true
+            is String, is Boolean -> true
+            is Number -> value.toDouble().isFinite()
+            is Map<*, *> ->
+                value.all { (key, child) ->
+                    key is String && isJsonValue(child, depth + 1)
+                }
+            is Iterable<*> -> value.all { isJsonValue(it, depth + 1) }
+            is Array<*> -> value.all { isJsonValue(it, depth + 1) }
+            is JSONObject ->
+                value.keys().asSequence().all {
+                    isJsonValue(value.opt(it), depth + 1)
+                }
+            is JSONArray ->
+                (0 until value.length()).all {
+                    isJsonValue(value.opt(it), depth + 1)
+                }
+            else -> false
+        }
+    }
+
+    private fun deny(code: String, message: String): Nothing =
+        throw NIBridgeSecurityError(code, message)
+}
+
+data class NativeIslandsBridgeValidationError(
+    val code: String,
+    val message: String,
+)
+
+/**
+ * Shared envelope validation used by the Capacitor and Cordova Android shells.
+ *
+ * The shells intentionally validate before reading values so JSONObject/bridge
+ * coercion cannot change the contract seen by the shared controller.
+ */
+object NativeIslandsBridgeValidator {
+    private val security = NIBridgeSecurity()
+
+    @JvmStatic
+    fun validateOperation(
+        operation: String,
+        payload: JSONObject,
+    ): NativeIslandsBridgeValidationError? =
+        validate {
+            security.validateOperation(operation, payload)
+        }
+
+    @JvmStatic
+    fun validateLayoutOperation(
+        payload: JSONObject,
+    ): NativeIslandsBridgeValidationError? =
+        validate {
+            security.validateOperation(
+                "applyLayout",
+                payload,
+                maxBytes = NIBridgeContract.MAX_LAYOUT_BYTES,
+            )
+            if (payload.opt("components") !is JSONArray) {
+                reject("applyLayout components must be an array")
+            }
+            if (payload.opt("order") !is JSONArray) {
+                reject("applyLayout order must be an array")
+            }
+            if (payload.opt("exclusions") !is JSONObject) {
+                reject("applyLayout exclusions must be an object")
+            }
+            if (payload.opt("cutouts") !is JSONObject) {
+                reject("applyLayout cutouts must be an object")
+            }
+            if (payload.opt("scrollContainers") !is JSONArray) {
+                reject("applyLayout scrollContainers must be an array")
+            }
+            if (
+                payload.has("motionPresentation") &&
+                payload.opt("motionPresentation") !is Boolean
+            ) {
+                reject("applyLayout motionPresentation must be a boolean")
+            }
+        }
+
+    @JvmStatic
+    fun validateScrollOffsetsOperation(
+        payload: JSONObject,
+    ): NativeIslandsBridgeValidationError? =
+        validate {
+            security.validateOperation("applyScrollOffsets", payload)
+            val sequence = strictInteger(payload.opt("sequence"))
+            if (sequence == null || sequence < 0 || sequence > NIInnerScrollState.MAX_SEQUENCE) {
+                reject("applyScrollOffsets sequence must be a non-negative safe integer")
+            }
+            val offsets = payload.opt("offsets") as? JSONArray
+                ?: reject("applyScrollOffsets offsets must be an array")
+            if (offsets.length() > 256) reject("too many scroll offsets")
+            val ids = HashSet<String>()
+            for (index in 0 until offsets.length()) {
+                val value = offsets.optJSONObject(index)
+                    ?: reject("scroll offset $index must be an object")
+                val id = value.opt("id") as? String
+                    ?: reject("scroll offset $index has an invalid id")
+                if (!validIdentifier(id)) reject("scroll offset $index has an invalid id")
+                if (!ids.add(id)) reject("duplicate scroll offset id '$id'")
+                val x = strictNumber(value.opt("x"))
+                val y = strictNumber(value.opt("y"))
+                if (
+                    !NIGeometryValidation.validCoordinate(x) ||
+                    !NIGeometryValidation.validCoordinate(y)
+                ) {
+                    reject("scroll offset $index has invalid coordinates")
+                }
+            }
+            if (payload.has("settled") && payload.opt("settled") !is Boolean) {
+                reject("applyScrollOffsets settled must be a boolean")
+            }
+        }
+
+    @JvmStatic
+    fun validateScrollPresentationOperation(
+        payload: JSONObject,
+    ): NativeIslandsBridgeValidationError? =
+        validate {
+            security.validateOperation("prepareScrollPresentation", payload)
+            val request = NIMotionPreflightRequest.parse(payload.toString())
+                ?: reject("prepareScrollPresentation payload is invalid")
+            if (request.containerIds.isEmpty()) {
+                reject("prepareScrollPresentation requires at least one scroll container")
+            }
+        }
+
+    @JvmStatic
+    fun validateCommandOperation(
+        payload: JSONObject,
+    ): NativeIslandsBridgeValidationError? =
+        validate {
+            security.validateOperation("command", payload)
+            if (payload.opt("island") !is String) {
+                reject("command island must be a string")
+            }
+            if (payload.opt("islandType") !is String) {
+                reject("command islandType must be a string")
+            }
+            if (payload.opt("method") !is String) {
+                reject("command method must be a string")
+            }
+            if (
+                payload.has("params") &&
+                payload.opt("params") !is JSONObject
+            ) {
+                reject("command params must be an object")
+            }
+        }
+
+    private fun validate(block: () -> Unit): NativeIslandsBridgeValidationError? =
+        try {
+            block()
+            null
+        } catch (error: NIBridgeSecurityError) {
+            NativeIslandsBridgeValidationError(error.code, error.message)
+        } catch (_: Exception) {
+            NativeIslandsBridgeValidationError(
+                "internal_error",
+                "operation validation failed",
+            )
+        }
+
+    private fun reject(message: String): Nothing =
+        throw NIBridgeSecurityError("invalid_request", message)
+
+    private fun strictInteger(value: Any?): Long? {
+        val number = strictNumber(value) ?: return null
+        if (number % 1.0 != 0.0 || number > Long.MAX_VALUE.toDouble()) return null
+        return number.toLong()
+    }
+
+    private fun strictNumber(value: Any?): Double? =
+        (value as? Number)?.toDouble()?.takeIf(Double::isFinite)
+
+    private fun validIdentifier(value: String): Boolean =
+        value.toByteArray(Charsets.UTF_8).size in 1..NIBridgeContract.MAX_IDENTIFIER_BYTES &&
+            value.matches(Regex("^[A-Za-z_][A-Za-z0-9._:-]*$"))
 }
