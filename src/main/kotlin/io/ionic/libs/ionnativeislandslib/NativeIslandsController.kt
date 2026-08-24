@@ -7,6 +7,7 @@ import android.os.Looper
 import android.view.View
 import android.view.ViewGroup
 import android.webkit.WebView
+import android.widget.FrameLayout
 import org.json.JSONArray
 import org.json.JSONObject
 import java.lang.ref.WeakReference
@@ -41,13 +42,20 @@ class NativeIslandsController(
         val index = parent.indexOfChild(webView)
         val layoutParams = webView.layoutParams
         parent.removeView(webView)
-        newContainer.addView(webView)
+        newContainer.addView(
+            webView,
+            FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT,
+            ),
+        )
         parent.addView(newContainer, index, layoutParams)
         newContainer.attach(webView)
         newContainer.onIslandVisibility = { id, visible ->
             islands[id]?.setViewportVisible(visible)
         }
         container = newContainer
+        NativeIslandsScenes.register(webView, newContainer)
     }
 
     @Suppress("UNUSED_PARAMETER")
@@ -578,6 +586,7 @@ class NativeIslandsController(
             val webView = webViewRef.get()
             val index = parent?.indexOfChild(current) ?: -1
             val layoutParams = current.layoutParams
+            if (webView != null) NativeIslandsScenes.unregister(webView)
             current.dispose()
             if (parent != null && webView != null && webView.parent === current) {
                 current.removeView(webView)
