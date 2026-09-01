@@ -18,7 +18,6 @@ class NIPathTopologyValidationTest {
                 exclusions = JSONObject(),
                 cutouts = JSONObject(),
                 scrollContainers = containers(),
-                motionPresentation = true,
             ),
         )
     }

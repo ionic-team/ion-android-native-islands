@@ -8,27 +8,15 @@ import android.graphics.Outline
 import android.graphics.Path
 import android.graphics.RectF
 import android.graphics.drawable.Drawable
-import android.os.Handler
-import android.os.Looper
-import android.util.Base64
-import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.View
-import android.view.ViewConfiguration
 import android.view.ViewOutlineProvider
 import android.view.ViewTreeObserver
-import android.webkit.JavascriptInterface
 import android.webkit.WebView
 import android.widget.FrameLayout
 import androidx.core.graphics.withClip
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
-import java.nio.charset.StandardCharsets
-import java.security.MessageDigest
-import java.security.SecureRandom
-import java.util.concurrent.CountDownLatch
-import java.util.concurrent.TimeUnit
-import kotlin.math.abs
 import kotlin.math.roundToInt
 
 internal data class IslandRect(
@@ -142,15 +130,6 @@ private class NativeIslandHost(context: Context) : FrameLayout(context) {
         invalidate()
     }
 
-    fun setMotionVisible(visible: Boolean) {
-        visibility = View.VISIBLE
-        alpha = if (visible) 1f else 0f
-        if (visible) {
-            requestLayout()
-            invalidate()
-        }
-    }
-
     override fun onSizeChanged(width: Int, height: Int, oldWidth: Int, oldHeight: Int) {
         super.onSizeChanged(width, height, oldWidth, oldHeight)
         clipDirty = true
@@ -196,23 +175,6 @@ private class NativeIslandHost(context: Context) : FrameLayout(context) {
 }
 
 internal class NativeIslandsContainer(context: Context) : FrameLayout(context) {
-    companion object {
-        private const val PREFLIGHT_UI_TIMEOUT_MS = 32L
-        private val SCROLL_KEY_CODES =
-            setOf(
-                KeyEvent.KEYCODE_DPAD_UP,
-                KeyEvent.KEYCODE_DPAD_DOWN,
-                KeyEvent.KEYCODE_DPAD_LEFT,
-                KeyEvent.KEYCODE_DPAD_RIGHT,
-                KeyEvent.KEYCODE_PAGE_UP,
-                KeyEvent.KEYCODE_PAGE_DOWN,
-                KeyEvent.KEYCODE_MOVE_HOME,
-                KeyEvent.KEYCODE_MOVE_END,
-                KeyEvent.KEYCODE_SPACE,
-                KeyEvent.KEYCODE_TAB,
-            )
-    }
-
     private var webView: WebView? = null
     private var originalWebViewBackground: Drawable? = null
     private val hosts = LinkedHashMap<String, NativeIslandHost>()
@@ -222,22 +184,13 @@ internal class NativeIslandsContainer(context: Context) : FrameLayout(context) {
     private var exclusions: Map<String, List<NIRegion>> = emptyMap()
     private var cutouts: Map<String, List<NIRegion>> = emptyMap()
     private var componentScrollPaths: Map<String, List<String>> = emptyMap()
-    private var componentMotionDependencies: Map<String, Set<String>> = emptyMap()
     private var componentPlanes: Map<String, NIHostPlane> = emptyMap()
     private var componentCoordinateSpaces: Map<String, NICoordinateSpace> = emptyMap()
-    private var motionPresentationEnabled = false
     private val innerScrollState = NIInnerScrollState()
-    private val motionPresentation = NIMotionPresentationState()
+    private val rootScrollRouter = NIRootScrollRouter()
     private val gestureRoute = NIGestureRouteState<View>()
     private val visibleIds = HashSet<String>()
     private val density = resources.displayMetrics.density
-    private val touchSlop = ViewConfiguration.get(context).scaledTouchSlop
-    private val mainHandler = Handler(Looper.getMainLooper())
-    private val motionPreflightToken =
-        ByteArray(16)
-            .also { SecureRandom().nextBytes(it) }
-            .let { Base64.encodeToString(it, Base64.NO_WRAP or Base64.NO_PADDING or Base64.URL_SAFE) }
-    private val motionPreflightBridge = MotionPreflightBridge()
     private var initialWebScale = 1f
     private var lastWebScale = 1f
     private var lastScrollX = Int.MIN_VALUE
@@ -245,29 +198,24 @@ internal class NativeIslandsContainer(context: Context) : FrameLayout(context) {
     private var scaleObserver: ViewTreeObserver.OnPreDrawListener? = null
     private var systemGestureInsets = NISystemGestureInsets()
     private var lastRoutedEvent: MotionEvent? = null
-    private var webGestureDownX = 0f
-    private var webGestureDownY = 0f
-    private var webGestureScrollContainers: Set<String> = emptySet()
     var onIslandVisibility: ((String, Boolean) -> Unit)? = null
 
     fun attach(webView: WebView) {
         this.webView = webView
-        webView.addJavascriptInterface(
-            motionPreflightBridge,
-            NIMotionPreflightScript.INTERFACE_NAME,
-        )
         originalWebViewBackground = webView.background
         background = originalWebViewBackground?.constantState?.newDrawable(resources)?.mutate()
         initialWebScale = currentWebScale(webView)
         lastWebScale = initialWebScale
         scaleObserver = ViewTreeObserver.OnPreDrawListener {
             val scale = currentWebScale(webView)
+            val scaleChanged = kotlin.math.abs(scale - lastWebScale) > 0.0001f
             if (
-                kotlin.math.abs(scale - lastWebScale) > 0.0001f ||
+                scaleChanged ||
                 webView.scrollX != lastScrollX ||
                 webView.scrollY != lastScrollY
             ) {
                 lastWebScale = scale
+                if (scaleChanged) rootScrollRouter.rebase(webView.scrollY / cssScale())
                 repositionAll(webView.scrollX, webView.scrollY)
             }
             true
@@ -291,17 +239,11 @@ internal class NativeIslandsContainer(context: Context) : FrameLayout(context) {
         if (view != null && observer != null && view.viewTreeObserver.isAlive) {
             view.viewTreeObserver.removeOnPreDrawListener(observer)
         }
-        view?.evaluateJavascript(
-            "delete window[\"${NIMotionPreflightScript.HELPER_NAME}\"];",
-            null,
-        )
-        view?.removeJavascriptInterface(NIMotionPreflightScript.INTERFACE_NAME)
         view?.background = originalWebViewBackground
         originalWebViewBackground = null
         scaleObserver = null
         ViewCompat.setOnApplyWindowInsetsListener(this, null)
         onIslandVisibility = null
-        clearMotionPresentation()
         removeAllIslands()
         gestureRoute.clear()
         lastRoutedEvent?.recycle()
@@ -350,7 +292,6 @@ internal class NativeIslandsContainer(context: Context) : FrameLayout(context) {
         exclusions = exclusions - id
         cutouts = cutouts - id
         componentScrollPaths = componentScrollPaths - id
-        componentMotionDependencies = componentMotionDependencies - id
         componentPlanes = componentPlanes - id
         componentCoordinateSpaces = componentCoordinateSpaces - id
         order = order.filterNot { it == id }
@@ -368,11 +309,10 @@ internal class NativeIslandsContainer(context: Context) : FrameLayout(context) {
         exclusions = emptyMap()
         cutouts = emptyMap()
         componentScrollPaths = emptyMap()
-        componentMotionDependencies = emptyMap()
         componentPlanes = emptyMap()
         componentCoordinateSpaces = emptyMap()
         innerScrollState.clear()
-        clearMotionPresentation()
+        rootScrollRouter.clear()
         order = emptyList()
         // A reset can remove every host mid-stream. cancelDetachedGesture() turns
         // the native owner into an orphaned route that must keep consuming until
@@ -385,7 +325,7 @@ internal class NativeIslandsContainer(context: Context) : FrameLayout(context) {
         exclusions: Map<String, List<NIRegion>>,
         cutouts: Map<String, List<NIRegion>>,
         scrollContainers: List<NIScrollContainer>,
-        motionPresentationEnabled: Boolean,
+        documentRange: Float = 0f,
     ) {
         this.order = order
         this.exclusions = exclusions
@@ -394,23 +334,15 @@ internal class NativeIslandsContainer(context: Context) : FrameLayout(context) {
             components.associate { component ->
                 component.id to component.scrollPath
             }
-        componentMotionDependencies =
-            components.associate { component ->
-                component.id to (component.motionDependencies + component.scrollPath)
-            }
         componentPlanes = components.associate { component -> component.id to component.plane }
         componentCoordinateSpaces =
             components.associate { component -> component.id to component.coordinateSpace }
-        this.motionPresentationEnabled = motionPresentationEnabled
         innerScrollState.replaceTopology(scrollContainers)
-        if (
-            !motionPresentationEnabled ||
-            componentMotionDependencies.values.all(Set<String>::isEmpty)
-        ) {
-            clearMotionPresentation()
-        } else {
-            installMotionPreflight()
-        }
+        rootScrollRouter.replaceTopology(
+            scrollContainers,
+            (webView?.scrollY ?: 0) / cssScale(),
+            documentRange,
+        )
         interactiveIds = components
             .filter { it.active && it.interactive && it.rect != null }
             .mapTo(HashSet()) { it.id }
@@ -438,11 +370,8 @@ internal class NativeIslandsContainer(context: Context) : FrameLayout(context) {
                 continue
             }
             documentRects[component.id] = rect
-            host.setMotionVisible(
-                !motionPresentation.isHiddenAny(
-                    componentMotionDependencies[component.id].orEmpty(),
-                ),
-            )
+            host.visibility = View.VISIBLE
+            host.alpha = 1f
             val layoutParams = host.layoutParams as LayoutParams
             val width = (rect.width * density).roundToInt()
             val height = (rect.height * density).roundToInt()
@@ -470,14 +399,7 @@ internal class NativeIslandsContainer(context: Context) : FrameLayout(context) {
     ): NIScrollOffsetResult {
         val result = innerScrollState.apply(sequence, offsets, settled)
         if (result === NIScrollOffsetResult.Applied) {
-            if (!settled) {
-                val movingContainers =
-                    offsets.mapTo(LinkedHashSet(), NIScrollOffset::id)
-                        .ifEmpty { allMotionContainerIds() }
-                hideForMotion(movingContainers)
-            }
             webView?.let { repositionAll(it.scrollX, it.scrollY) }
-            if (settled) clearMotionPresentation()
         }
         return result
     }
@@ -512,6 +434,7 @@ internal class NativeIslandsContainer(context: Context) : FrameLayout(context) {
         lastScrollX = scrollX
         lastScrollY = scrollY
         val scale = cssScale()
+        rootScrollRouter.advance(scrollY / scale)
         val zoom = scale / density
         for ((id, host) in hosts) {
             if (host.visibility != View.VISIBLE) continue
@@ -528,7 +451,6 @@ internal class NativeIslandsContainer(context: Context) : FrameLayout(context) {
                     coordinateSpace,
                     scale,
                     scrollX,
-                    scrollY,
                 )
             host.translationX = Math.round(screenRect.left).toFloat()
             host.translationY = Math.round(screenRect.top).toFloat()
@@ -542,7 +464,6 @@ internal class NativeIslandsContainer(context: Context) : FrameLayout(context) {
                             region.coordinateSpace,
                             scale,
                             scrollX,
-                            scrollY,
                         )
                     },
                     zoom,
@@ -554,7 +475,7 @@ internal class NativeIslandsContainer(context: Context) : FrameLayout(context) {
                         container.rect,
                         scale,
                         scrollX.toFloat(),
-                        scrollY.toFloat(),
+                        rootScrollRouter.pageOffset() * scale,
                     )
                 }.let { scrollports ->
                     NIVisualCutoutGeometry.localize(screenRect, scrollports, zoom)
@@ -581,14 +502,27 @@ internal class NativeIslandsContainer(context: Context) : FrameLayout(context) {
         coordinateSpace: NICoordinateSpace,
         scale: Float = cssScale(),
         rootScrollX: Int = webView?.scrollX ?: 0,
-        rootScrollY: Int = webView?.scrollY ?: 0,
     ): NIViewRect {
-        val effectiveRect = innerScrollState.translate(rect, scrollPath)
+        val routed = rootScrollRouter.contains(scrollPath)
+        val effectiveRect = innerScrollState.translate(
+            rect,
+            scrollPath.filterNot(rootScrollRouter::isOwner),
+        ).let { translated ->
+            if (routed) {
+                rootScrollRouter.translate(translated, scrollPath)
+            } else {
+                translated
+            }
+        }
         return NIContainerGeometry.screenRect(
             effectiveRect,
             scale,
             if (coordinateSpace == NICoordinateSpace.DOCUMENT) rootScrollX.toFloat() else 0f,
-            if (coordinateSpace == NICoordinateSpace.DOCUMENT) rootScrollY.toFloat() else 0f,
+            if (coordinateSpace == NICoordinateSpace.DOCUMENT) {
+                rootScrollRouter.pageOffset() * scale
+            } else {
+                0f
+            },
         )
     }
 
@@ -610,8 +544,13 @@ internal class NativeIslandsContainer(context: Context) : FrameLayout(context) {
         val route = gestureRoute.route(action, downTarget)
         val target = route.target
         if (target == null) return if (route.consume) true else super.dispatchTouchEvent(event)
-        trackWebMotionGesture(event, target)
-
+        if (event.actionMasked == MotionEvent.ACTION_DOWN && target === webView) {
+            val scale = cssScale()
+            rootScrollRouter.select(
+                rootScrollRouter.ownerAt(event.x / scale, event.y / scale),
+                target.scrollY / scale,
+            )
+        }
         val copy = MotionEvent.obtain(event)
         copy.offsetLocation(-target.x, -target.y)
         val scaleX = target.scaleX.takeIf { it.isFinite() && it > 0f } ?: 1f
@@ -628,27 +567,6 @@ internal class NativeIslandsContainer(context: Context) : FrameLayout(context) {
             lastRoutedEvent = null
         }
         return true
-    }
-
-    override fun dispatchGenericMotionEvent(event: MotionEvent): Boolean {
-        if (event.actionMasked == MotionEvent.ACTION_SCROLL) {
-            val containers = scrollContainersAt(event.x, event.y)
-            if (containers.isNotEmpty()) {
-                hideForMotion(containers)
-            }
-        }
-        return super.dispatchGenericMotionEvent(event)
-    }
-
-    override fun dispatchKeyEvent(event: KeyEvent): Boolean {
-        if (
-            event.action == KeyEvent.ACTION_DOWN &&
-            webView?.hasFocus() == true &&
-            event.keyCode in SCROLL_KEY_CODES
-        ) {
-            hideForMotion(allMotionContainerIds())
-        }
-        return super.dispatchKeyEvent(event)
     }
 
     private fun cancelDetachedGesture(target: View) {
@@ -746,147 +664,4 @@ internal class NativeIslandsContainer(context: Context) : FrameLayout(context) {
         }
     }
 
-    private fun trackWebMotionGesture(
-        event: MotionEvent,
-        target: View,
-    ) {
-        when (event.actionMasked) {
-            MotionEvent.ACTION_DOWN -> {
-                webGestureDownX = event.x
-                webGestureDownY = event.y
-                webGestureScrollContainers =
-                    if (target === webView) {
-                        scrollContainersAt(event.x, event.y)
-                    } else {
-                        emptySet()
-                    }
-            }
-
-            MotionEvent.ACTION_MOVE -> {
-                if (target !== webView || webGestureScrollContainers.isEmpty()) return
-                val dx = abs(event.x - webGestureDownX)
-                val dy = abs(event.y - webGestureDownY)
-                if (dx > touchSlop || dy > touchSlop) {
-                    hideForMotion(webGestureScrollContainers)
-                }
-            }
-
-            MotionEvent.ACTION_UP,
-            MotionEvent.ACTION_CANCEL,
-            -> {
-                webGestureScrollContainers = emptySet()
-            }
-        }
-    }
-
-    private fun scrollContainersAt(
-        x: Float,
-        y: Float,
-    ): Set<String> {
-        val activeContainers = allMotionContainerIds()
-        if (activeContainers.isEmpty()) return emptySet()
-        return activeContainers.filterTo(LinkedHashSet()) { id ->
-            innerScrollState.scrollport(id)?.rect?.let {
-                screenRect(
-                    it,
-                    emptyList(),
-                    NICoordinateSpace.DOCUMENT,
-                )
-            }?.contains(x, y) == true
-        }
-    }
-
-    private fun allMotionContainerIds(): Set<String> =
-        if (motionPresentationEnabled) {
-            componentMotionDependencies.values.flatten().toSet()
-        } else {
-            emptySet()
-        }
-
-    private fun hideForMotion(containerIds: Collection<String>) {
-        if (!motionPresentationEnabled || containerIds.isEmpty()) return
-        val activeIds = containerIds.filterTo(LinkedHashSet()) {
-            componentMotionDependencies.values.any { dependencies -> it in dependencies }
-        }
-        if (activeIds.isEmpty()) return
-        motionPresentation.hide(activeIds)
-        for ((id, host) in hosts) {
-            if (componentMotionDependencies[id].orEmpty().any(activeIds::contains)) {
-                host.setMotionVisible(false)
-            }
-        }
-    }
-
-    internal fun prepareScrollPresentation(containerIds: Collection<String>): Boolean {
-        if (containerIds.isEmpty()) return false
-        var prepared = false
-        val completed = runOnUiThreadBounded {
-            if (allMotionContainerIds().containsAll(containerIds)) {
-                hideForMotion(containerIds)
-                prepared = true
-            }
-        }
-        return completed && prepared
-    }
-
-    private fun clearMotionPresentation() {
-        motionPresentation.clear()
-        for ((id, host) in hosts) {
-            if (id in documentRects) host.setMotionVisible(true)
-        }
-    }
-
-    private fun installMotionPreflight() {
-        val view = webView ?: return
-        val install = {
-            if (webView === view) {
-                view.evaluateJavascript(
-                    NIMotionPreflightScript.source(motionPreflightToken),
-                    null,
-                )
-            }
-        }
-        if (Looper.myLooper() == Looper.getMainLooper()) install() else mainHandler.post(install)
-    }
-
-    private inner class MotionPreflightBridge {
-        @JavascriptInterface
-        fun preflight(
-            token: String?,
-            requestValue: String?,
-        ): Boolean {
-            if (!validPreflightToken(token)) return false
-            val request = NIMotionPreflightRequest.parse(requestValue) ?: return false
-            return prepareScrollPresentation(request.containerIds)
-        }
-    }
-
-    private fun validPreflightToken(value: String?): Boolean {
-        if (value == null || value.length != motionPreflightToken.length) return false
-        return MessageDigest.isEqual(
-            motionPreflightToken.toByteArray(StandardCharsets.UTF_8),
-            value.toByteArray(StandardCharsets.UTF_8),
-        )
-    }
-
-    private fun runOnUiThreadBounded(action: () -> Unit): Boolean {
-        if (Looper.myLooper() == Looper.getMainLooper()) {
-            action()
-            return true
-        }
-        val latch = CountDownLatch(1)
-        mainHandler.post {
-            try {
-                action()
-            } finally {
-                latch.countDown()
-            }
-        }
-        return try {
-            latch.await(PREFLIGHT_UI_TIMEOUT_MS, TimeUnit.MILLISECONDS)
-        } catch (_: InterruptedException) {
-            Thread.currentThread().interrupt()
-            false
-        }
-    }
 }

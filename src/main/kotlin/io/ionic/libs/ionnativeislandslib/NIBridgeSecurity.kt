@@ -198,11 +198,15 @@ object NativeIslandsBridgeValidator {
             if (payload.opt("scrollContainers") !is JSONArray) {
                 reject("applyLayout scrollContainers must be an array")
             }
-            if (
-                payload.has("motionPresentation") &&
-                payload.opt("motionPresentation") !is Boolean
-            ) {
-                reject("applyLayout motionPresentation must be a boolean")
+            if (payload.has("documentRange")) {
+                val documentRange = strictNumber(payload.opt("documentRange"))
+                if (
+                    documentRange == null ||
+                    documentRange < 0.0 ||
+                    documentRange > NIBridgeContract.MAX_COORDINATE_MAGNITUDE_CSS_PX
+                ) {
+                    reject("applyLayout documentRange must be a safe non-negative number")
+                }
             }
         }
 
@@ -238,19 +242,6 @@ object NativeIslandsBridgeValidator {
             }
             if (payload.has("settled") && payload.opt("settled") !is Boolean) {
                 reject("applyScrollOffsets settled must be a boolean")
-            }
-        }
-
-    @JvmStatic
-    fun validateScrollPresentationOperation(
-        payload: JSONObject,
-    ): NativeIslandsBridgeValidationError? =
-        validate {
-            security.validateOperation("prepareScrollPresentation", payload)
-            val request = NIMotionPreflightRequest.parse(payload.toString())
-                ?: reject("prepareScrollPresentation payload is invalid")
-            if (request.containerIds.isEmpty()) {
-                reject("prepareScrollPresentation requires at least one scroll container")
             }
         }
 

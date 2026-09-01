@@ -65,10 +65,11 @@ class NativeIslandsController(
         exclusions: JSONObject,
         cutouts: JSONObject,
         scrollContainers: JSONArray,
-        motionPresentation: Boolean = false,
+        documentRange: Float = 0f,
     ): String? {
         if (components.length() > 256) return "too many components"
         if (order.length() > 256) return "too many paint-order entries"
+        if (!documentRange.isFinite() || documentRange < 0f) return "invalid document range"
         val scrollContainerPaths = validateScrollContainers(scrollContainers)
             .let { result ->
                 if (result.error != null) return result.error
@@ -239,7 +240,7 @@ class NativeIslandsController(
         exclusions: JSONObject,
         cutouts: JSONObject,
         scrollContainers: JSONArray,
-        motionPresentation: Boolean = false,
+        documentRange: Float = 0f,
         failure: (code: String, message: String) -> Unit = { _, _ -> },
         complete: () -> Unit = {},
     ) {
@@ -287,6 +288,7 @@ class NativeIslandsController(
                     offsetX = value.getDouble("offsetX").toFloat(),
                     offsetY = value.getDouble("offsetY").toFloat(),
                     scrollPath = stringList(value.getJSONArray("scrollPath")),
+                    viewportFixed = value.optBoolean("viewportFixed", false),
                 ),
             )
         }
@@ -370,7 +372,7 @@ class NativeIslandsController(
                 parsedExclusions,
                 parsedCutouts,
                 parsedScrollContainers,
-                motionPresentation,
+                documentRange,
             )
             container?.setCompositingActive(accepted.any { it.active })
             complete()
@@ -411,11 +413,6 @@ class NativeIslandsController(
                     failure("invalid_request", result.message)
             }
         }
-    }
-
-    fun prepareScrollPresentation(containerIds: JSONArray): Boolean {
-        val ids = List(containerIds.length()) { index -> containerIds.getString(index) }
-        return container?.prepareScrollPresentation(ids) == true
     }
 
     private fun parseRegions(values: JSONObject): Map<String, List<NIRegion>> {

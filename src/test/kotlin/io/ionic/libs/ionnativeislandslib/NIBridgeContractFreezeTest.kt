@@ -6,7 +6,7 @@ import org.junit.Test
 class NIBridgeContractFreezeTest {
     @Test
     fun `bridge constants stay synchronized`() {
-        assertEquals(6, NIBridgeContract.PROTOCOL_VERSION)
+        assertEquals(7, NIBridgeContract.PROTOCOL_VERSION)
         assertEquals(16_384, NIBridgeContract.MAX_REQUEST_BYTES)
         assertEquals(1_048_576, NIBridgeContract.MAX_LAYOUT_BYTES)
         assertEquals(64, NIBridgeContract.MAX_IDENTIFIER_BYTES)

@@ -8,6 +8,7 @@ internal data class NIScrollContainer(
     val offsetX: Float,
     val offsetY: Float,
     val scrollPath: List<String> = emptyList(),
+    val viewportFixed: Boolean = false,
 )
 
 internal data class NIScrollOffset(

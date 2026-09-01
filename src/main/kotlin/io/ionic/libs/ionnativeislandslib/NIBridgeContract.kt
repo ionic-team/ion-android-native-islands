@@ -5,7 +5,7 @@
 package io.ionic.libs.ionnativeislandslib
 
 internal object NIBridgeContract {
-    const val PROTOCOL_VERSION = 6
+    const val PROTOCOL_VERSION = 7
     const val MAX_REQUEST_BYTES = 16384
     const val MAX_LAYOUT_BYTES = 1_048_576
     const val MAX_IDENTIFIER_BYTES = 64

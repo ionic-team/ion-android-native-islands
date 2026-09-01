@@ -40,7 +40,7 @@ NativeIslandsRegistry.register(
 }
 ```
 
-`WEB` keeps the web fallback as the accessibility owner. Use `NATIVE` only when
+`WEB` keeps hidden web semantics as the accessibility owner. Use `NATIVE` only when
 the native view intentionally owns and exposes the accessible interface. The
 matching `defineNativeIsland` call must use the same ownership (`web` is the
 default; set `accessibility: "native"` for `NATIVE`) so only one semantic face
