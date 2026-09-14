@@ -12,6 +12,20 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.lang.ref.WeakReference
 
+internal fun nativeIslandEventPayload(id: String, payload: Map<String, Any?>): JSONObject =
+    (nativeIslandJsonValue(payload) as JSONObject).put("island", id)
+
+private fun nativeIslandJsonValue(value: Any?): Any = when (value) {
+    null -> JSONObject.NULL
+    is Map<*, *> -> JSONObject().apply {
+        value.forEach { (key, item) -> put(key.toString(), nativeIslandJsonValue(item)) }
+    }
+    is List<*> -> JSONArray().apply {
+        value.forEach { put(nativeIslandJsonValue(it)) }
+    }
+    else -> value
+}
+
 class NativeIslandsController(
     private val events: (event: String, payload: JSONObject) -> Unit,
 ) {
@@ -632,12 +646,7 @@ class NativeIslandsController(
         islands[id] = component
         if (component is NativeIslandEventEmitting) {
             component.eventSink = { event, payload ->
-                val data = JSONObject()
-                payload.forEach { (key, value) ->
-                    data.put(key, value ?: JSONObject.NULL)
-                }
-                data.put("island", id)
-                events(event, data)
+                events(event, nativeIslandEventPayload(id, payload))
             }
         }
         ensureContainer()
