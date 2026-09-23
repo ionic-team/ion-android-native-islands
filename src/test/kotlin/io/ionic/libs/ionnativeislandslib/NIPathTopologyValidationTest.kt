@@ -129,14 +129,36 @@ class NIPathTopologyValidationTest {
     }
 
     @Test
-    fun `viewport regions cannot carry a scroll path`() {
+    fun `a viewport region may carry a scroll path it actually depends on`() {
+        // Origin and inner-scroll ancestry are independent: a pane pinned to
+        // the viewport still scrolls what is inside it. The path is accepted on
+        // the same terms as any other, so it must be a real topology and a
+        // motion dependency of its owner.
         val cutouts = JSONObject().put(
             "map",
             JSONArray().put(region("viewport", JSONArray().put("outer"))),
         )
 
+        assertNull(
+            controller.validateLayout(
+                components = JSONArray().put(component()),
+                order = JSONArray().put("map"),
+                exclusions = JSONObject(),
+                cutouts = cutouts,
+                scrollContainers = containers(),
+            ),
+        )
+    }
+
+    @Test
+    fun `a viewport region path is still held to the topology`() {
+        val cutouts = JSONObject().put(
+            "map",
+            JSONArray().put(region("viewport", JSONArray().put("inner"))),
+        )
+
         assertEquals(
-            "cutout 0 for 'map' viewport coordinateSpace requires an empty scrollPath",
+            "cutout 0 for 'map' scrollPath is inconsistent with scroll container 'inner'",
             controller.validateLayout(
                 components = JSONArray().put(component()),
                 order = JSONArray().put("map"),
@@ -169,6 +191,34 @@ class NIPathTopologyValidationTest {
                 exclusions = JSONObject(),
                 cutouts = cutouts,
                 scrollContainers = containers(),
+            ),
+        )
+    }
+
+    @Test
+    fun `the planner's fixed-pane layout survives production validation`() {
+        // The exact payload the web planner emits for an island inside a pane
+        // pinned to the viewport, captured from it rather than described here.
+        // An earlier rule rejected this combination outright, so the producer
+        // could not reach native at all; only reading both sides found it.
+        val payload = JSONObject(
+            requireNotNull(javaClass.classLoader.getResourceAsStream("fixed-pane-layout.json"))
+                .bufferedReader()
+                .use { it.readText() },
+        )
+        val components = payload.getJSONArray("components")
+        val component = components.getJSONObject(0)
+
+        assertEquals("viewport", component.getString("coordinateSpace"))
+        assertEquals(1, component.getJSONArray("scrollPath").length())
+        assertNull(
+            controller.validateLayout(
+                components = components,
+                order = payload.getJSONArray("order"),
+                exclusions = payload.getJSONObject("exclusions"),
+                cutouts = payload.getJSONObject("cutouts"),
+                scrollContainers = payload.getJSONArray("scrollContainers"),
+                documentRange = payload.getDouble("documentRange").toFloat(),
             ),
         )
     }

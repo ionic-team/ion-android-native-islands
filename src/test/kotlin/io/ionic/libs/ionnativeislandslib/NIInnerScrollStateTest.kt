@@ -186,4 +186,98 @@ class NIInnerScrollStateTest {
                 ),
             )
         }
+
+    @Test
+    fun `a layout baseline refuses a sample captured at or before it`() {
+        val state = NIInnerScrollState()
+        val topology = listOf(
+            NIScrollContainer(
+                id = "screen",
+                rect = viewport,
+                contentWidth = 200f,
+                contentHeight = 1200f,
+                offsetX = 0f,
+                offsetY = 100f,
+            ),
+        )
+        // Installed with the sequence its inline offsets were captured at.
+        state.replaceTopology(topology, baselineSequence = 7L)
+
+        assertEquals(
+            NIScrollOffsetResult.Stale,
+            state.apply(7, listOf(NIScrollOffset("screen", 0f, 999f))),
+        )
+        assertEquals(
+            NIScrollOffsetResult.Stale,
+            state.apply(6, listOf(NIScrollOffset("screen", 0f, 999f))),
+        )
+        // The refused samples must not have moved anything.
+        assertEquals(
+            IslandRect(40f, 420f, 100f, 60f, 8f),
+            state.translate(IslandRect(40f, 520f, 100f, 60f, 8f), "screen"),
+        )
+        assertEquals(
+            NIScrollOffsetResult.Applied,
+            state.apply(8, listOf(NIScrollOffset("screen", 0f, 160f))),
+        )
+        assertEquals(
+            IslandRect(40f, 360f, 100f, 60f, 8f),
+            state.translate(IslandRect(40f, 520f, 100f, 60f, 8f), "screen"),
+        )
+    }
+
+    @Test
+    fun `a topology install without a baseline leaves ordering untouched`() {
+        val state = NIInnerScrollState()
+        val container = NIScrollContainer(
+            id = "screen",
+            rect = viewport,
+            contentWidth = 200f,
+            contentHeight = 1200f,
+            offsetX = 0f,
+            offsetY = 0f,
+        )
+        state.replaceTopology(listOf(container), baselineSequence = 5L)
+        assertEquals(
+            NIScrollOffsetResult.Applied,
+            state.apply(9, listOf(NIScrollOffset("screen", 0f, 40f))),
+        )
+
+        // Producers that send no generations reach this with the default, which
+        // must not reset the watermark and re-admit an already-applied sample.
+        state.replaceTopology(listOf(container))
+        assertEquals(
+            NIScrollOffsetResult.Stale,
+            state.apply(9, listOf(NIScrollOffset("screen", 0f, 70f))),
+        )
+    }
+
+    @Test
+    fun `a scrollport keeps the origin the web side gave it`() {
+        // Origin is a property of the container, and an older web runtime sends
+        // none at all, which only ever meant document.
+        val pinned = NIScrollContainer(
+            id = "pinned",
+            rect = IslandRect(0f, 100f, 200f, 50f, 0f),
+            contentWidth = 200f,
+            contentHeight = 400f,
+            offsetX = 0f,
+            offsetY = 0f,
+            coordinateSpace = NICoordinateSpace.VIEWPORT,
+        )
+
+        assertEquals(NICoordinateSpace.VIEWPORT, pinned.coordinateSpace)
+        assertEquals(NICoordinateSpace.DOCUMENT, pinned.copy(coordinateSpace = NICoordinateSpace.DOCUMENT).coordinateSpace)
+        assertEquals(
+            NICoordinateSpace.DOCUMENT,
+            NIScrollContainer(
+                id = "unspecified",
+                rect = IslandRect(0f, 0f, 1f, 1f, 0f),
+                contentWidth = 1f,
+                contentHeight = 1f,
+                offsetX = 0f,
+                offsetY = 0f,
+            ).coordinateSpace,
+        )
+    }
 }

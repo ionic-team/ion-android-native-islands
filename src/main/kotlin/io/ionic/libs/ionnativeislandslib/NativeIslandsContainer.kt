@@ -75,7 +75,52 @@ internal data class NIVisualCutout(
     val right: Float,
     val bottom: Float,
     val cornerRadius: Float,
+    /**
+     * Scrollports clipping this region's own paint. Only the surviving part
+     * covers anything, so a cutout subtracts its rect intersected with these.
+     */
+    val clips: List<NIVisualCutout> = emptyList(),
 )
+
+/**
+ * A region and the scrollports clipping its own paint, both in view pixels.
+ * Only the surviving part covers anything, and that is one rule with two
+ * consumers, the drawing clip and the hit test, so neither can drift.
+ */
+internal data class NIProjectedRegion(
+    val rect: NIViewRect,
+    val clips: List<NIViewRect>,
+) {
+    fun covers(
+        x: Float,
+        y: Float,
+    ): Boolean = rect.contains(x, y) && clips.all { it.contains(x, y) }
+
+    fun asCutout(
+        island: NIViewRect,
+        zoom: Float,
+    ): NIVisualCutout =
+        NIVisualCutoutGeometry.localizeOne(island, rect, zoom).copy(
+            clips = NIVisualCutoutGeometry.localize(island, clips, zoom),
+        )
+}
+
+internal object NIRegionProjection {
+    /**
+     * A region carries its own scroll path and space, so only it needs the
+     * projector. Its clipping scrollports arrive already on screen, each
+     * projected from its own origin.
+     */
+    fun project(
+        region: NIRegion,
+        scrollports: List<NIViewRect>,
+        toScreen: (IslandRect, List<String>, NICoordinateSpace) -> NIViewRect,
+    ): NIProjectedRegion =
+        NIProjectedRegion(
+            rect = toScreen(region.rect, region.scrollPath, region.coordinateSpace),
+            clips = scrollports,
+        )
+}
 
 internal object NIVisualCutoutGeometry {
     fun localize(
@@ -93,20 +138,25 @@ internal object NIVisualCutoutGeometry {
             )
         }
 
+    fun localizeOne(
+        island: NIViewRect,
+        cutout: NIViewRect,
+        zoom: Float,
+    ): NIVisualCutout =
+        NIVisualCutout(
+            left = (cutout.left - island.left) / zoom,
+            top = (cutout.top - island.top) / zoom,
+            right = (cutout.right - island.left) / zoom,
+            bottom = (cutout.bottom - island.top) / zoom,
+            cornerRadius = cutout.cornerRadius / zoom,
+        )
+
     fun localize(
         island: NIViewRect,
         cutouts: List<NIViewRect>,
         zoom: Float,
     ): List<NIVisualCutout> =
-        cutouts.map { cutout ->
-            NIVisualCutout(
-                left = (cutout.left - island.left) / zoom,
-                top = (cutout.top - island.top) / zoom,
-                right = (cutout.right - island.left) / zoom,
-                bottom = (cutout.bottom - island.top) / zoom,
-                cornerRadius = cutout.cornerRadius / zoom,
-            )
-        }
+        cutouts.map { cutout -> localizeOne(island, cutout, zoom) }
 }
 
 private class NativeIslandHost(context: Context) : FrameLayout(context) {
@@ -115,6 +165,7 @@ private class NativeIslandHost(context: Context) : FrameLayout(context) {
     private var clipDirty = true
     private val visiblePath = Path()
     private val cutoutPath = Path()
+    private val clipPath = Path()
 
     fun setCutouts(value: List<NIVisualCutout>) {
         if (cutouts == value) return
@@ -168,6 +219,19 @@ private class NativeIslandHost(context: Context) : FrameLayout(context) {
                 cutout.cornerRadius,
                 Path.Direction.CW,
             )
+            // Only the part of the region its own scroller still shows covers
+            // anything. Subtracting the whole projected rect would punch holes
+            // in native pixels where the web content is scrolled out of view.
+            for (clip in cutout.clips) {
+                clipPath.reset()
+                clipPath.addRoundRect(
+                    RectF(clip.left, clip.top, clip.right, clip.bottom),
+                    clip.cornerRadius,
+                    clip.cornerRadius,
+                    Path.Direction.CW,
+                )
+                cutoutPath.op(clipPath, Path.Op.INTERSECT)
+            }
             visiblePath.op(cutoutPath, Path.Op.DIFFERENCE)
         }
         clipDirty = false
@@ -197,6 +261,16 @@ internal class NativeIslandsContainer(context: Context) : FrameLayout(context) {
     private var lastScrollY = Int.MIN_VALUE
     private var scaleObserver: ViewTreeObserver.OnPreDrawListener? = null
     private var systemGestureInsets = NISystemGestureInsets()
+    /** Generation of the installed layout capture. */
+    private var acceptedLayoutSeq = -1L
+
+    /**
+     * Whether this session sends generations, fixed by its first capture. A
+     * producer that mixes the two formats has no coherent ordering, and an
+     * unversioned capture would otherwise slip past every generation check.
+     */
+    private var generationAware: Boolean? = null
+
     private var lastRoutedEvent: MotionEvent? = null
     var onIslandVisibility: ((String, Boolean) -> Unit)? = null
 
@@ -314,11 +388,36 @@ internal class NativeIslandsContainer(context: Context) : FrameLayout(context) {
         innerScrollState.clear()
         rootScrollRouter.clear()
         order = emptyList()
+        // A new producer restarts its counters and may use a different format,
+        // so a retained watermark would refuse every capture of the next session.
+        acceptedLayoutSeq = -1L
+        generationAware = null
         // A reset can remove every host mid-stream. cancelDetachedGesture() turns
         // the native owner into an orphaned route that must keep consuming until
         // UP/CANCEL; dispose() clears the latch explicitly when no next page exists.
     }
 
+    /** The installed layout generation, or -1 when the producer sends none. */
+    val installedLayoutSeq: Long
+        get() = acceptedLayoutSeq
+
+    /**
+     * Whether this capture is newer than the installed scene. The controller
+     * asks before it mutates any lifecycle state, because a stale capture must
+     * not destroy islands the installed scene still shows.
+     */
+    fun acceptsLayout(layoutSeq: Long): Boolean =
+        matchesSessionFormat(layoutSeq >= 0L) && (layoutSeq < 0L || layoutSeq > acceptedLayoutSeq)
+
+    private fun matchesSessionFormat(versioned: Boolean): Boolean {
+        if (generationAware == null) generationAware = versioned
+        return generationAware == versioned
+    }
+
+    /**
+     * Applies a layout capture. `layoutSeq < 0` means the producer does not send
+     * generations, in which case every capture is accepted as before.
+     */
     fun applyLedger(
         components: List<IslandComponent>,
         order: List<String>,
@@ -326,7 +425,11 @@ internal class NativeIslandsContainer(context: Context) : FrameLayout(context) {
         cutouts: Map<String, List<NIRegion>>,
         scrollContainers: List<NIScrollContainer>,
         documentRange: Float = 0f,
+        layoutSeq: Long = -1L,
+        offsetSeq: Long = -1L,
     ) {
+        if (!acceptsLayout(layoutSeq)) return
+        if (layoutSeq >= 0L) acceptedLayoutSeq = layoutSeq
         this.order = order
         this.exclusions = exclusions
         this.cutouts = cutouts
@@ -337,7 +440,7 @@ internal class NativeIslandsContainer(context: Context) : FrameLayout(context) {
         componentPlanes = components.associate { component -> component.id to component.plane }
         componentCoordinateSpaces =
             components.associate { component -> component.id to component.coordinateSpace }
-        innerScrollState.replaceTopology(scrollContainers)
+        innerScrollState.replaceTopology(scrollContainers, offsetSeq)
         rootScrollRouter.replaceTopology(
             scrollContainers,
             (webView?.scrollY ?: 0) / cssScale(),
@@ -392,11 +495,35 @@ internal class NativeIslandsContainer(context: Context) : FrameLayout(context) {
         webView?.let { repositionAll(it.scrollX, it.scrollY) }
     }
 
+    /**
+     * Applies a browser offset capture. A sample captured against a generation
+     * other than the installed one is not applied: a surviving container id can
+     * mean a different ancestor path or coordinate mapping in the installed
+     * scene. Which direction it misses by matters, so the two are reported
+     * apart. A capture from a later generation is held by the caller, because
+     * scrolling may have already stopped and no replacement will arrive.
+     */
     fun applyScrollOffsets(
         sequence: Long,
         offsets: List<NIScrollOffset>,
         settled: Boolean,
+        layoutSeq: Long = -1L,
     ): NIScrollOffsetResult {
+        if (!matchesSessionFormat(layoutSeq >= 0L)) {
+            return NIScrollOffsetResult.Invalid(
+                "scroll offsets must use the same generation format as the installed layout",
+            )
+        }
+        // A versioned sample before any versioned layout is also a future
+        // sample: the container exists from startup and after reset, so the
+        // topology it would apply against has not arrived yet.
+        if (layoutSeq >= 0L && layoutSeq != acceptedLayoutSeq) {
+            return if (layoutSeq > acceptedLayoutSeq) {
+                NIScrollOffsetResult.Future
+            } else {
+                NIScrollOffsetResult.Stale
+            }
+        }
         val result = innerScrollState.apply(sequence, offsets, settled)
         if (result === NIScrollOffsetResult.Applied) {
             webView?.let { repositionAll(it.scrollX, it.scrollY) }
@@ -455,31 +582,16 @@ internal class NativeIslandsContainer(context: Context) : FrameLayout(context) {
             host.translationX = Math.round(screenRect.left).toFloat()
             host.translationY = Math.round(screenRect.top).toFloat()
             host.setCutouts(
-                NIVisualCutoutGeometry.localize(
-                    screenRect,
-                    cutouts[id].orEmpty().map { region ->
-                        screenRect(
-                            region.rect,
-                            region.scrollPath,
-                            region.coordinateSpace,
-                            scale,
-                            scrollX,
-                        )
-                    },
-                    zoom,
-                ),
+                cutouts[id].orEmpty().map { region ->
+                    projectRegion(region, scale, scrollX).asCutout(screenRect, zoom)
+                },
             )
             host.setScrollports(
-                innerScrollState.scrollports(scrollPath).map { container ->
-                    NIContainerGeometry.screenRect(
-                        container.rect,
-                        scale,
-                        scrollX.toFloat(),
-                        rootScrollRouter.pageOffset() * scale,
-                    )
-                }.let { scrollports ->
-                    NIVisualCutoutGeometry.localize(screenRect, scrollports, zoom)
-                },
+                NIVisualCutoutGeometry.localize(
+                    screenRect,
+                    scrollportRects(scrollPath, scale, scrollX),
+                    zoom,
+                ),
             )
         }
         notifyVisibility()
@@ -495,6 +607,41 @@ internal class NativeIslandsContainer(context: Context) : FrameLayout(context) {
             initialWebScale,
             webView?.let(::currentWebScale) ?: lastWebScale,
         )
+
+    private fun projectRegion(
+        region: NIRegion,
+        scale: Float = cssScale(),
+        rootScrollX: Int = webView?.scrollX ?: 0,
+    ): NIProjectedRegion =
+        NIRegionProjection.project(
+            region,
+            innerScrollState.scrollports(region.scrollPath).map { scrollportRect(it, scale, rootScrollX) },
+        ) { rect, path, space -> screenRect(rect, path, space, scale, rootScrollX) }
+
+    private fun scrollportRect(
+        container: NIScrollContainer,
+        scale: Float = cssScale(),
+        scrollX: Int = webView?.scrollX ?: 0,
+    ): NIViewRect = NIContainerGeometry.scrollportRect(container, scale, scrollX.toFloat(), documentY(scale))
+
+    /** An island's own clip chain, projected outermost first. */
+    private fun scrollportRects(
+        scrollPath: List<String>,
+        scale: Float,
+        scrollX: Int,
+    ): List<NIViewRect> = innerScrollState.scrollports(scrollPath).map { scrollportRect(it, scale, scrollX) }
+
+    /**
+     * Document-space Y displacement in device pixels. Mirrors the X term, which
+     * already reads the WebView directly, so both axes agree when no routed
+     * owners exist. Already in view pixels, so it is not scaled again.
+     */
+    private fun documentY(scale: Float): Float =
+        if (rootScrollRouter.hasRoutedOwners()) {
+            rootScrollRouter.pageOffset() * scale
+        } else {
+            (webView?.scrollY ?: 0).toFloat()
+        }
 
     private fun screenRect(
         rect: IslandRect,
@@ -518,11 +665,7 @@ internal class NativeIslandsContainer(context: Context) : FrameLayout(context) {
             effectiveRect,
             scale,
             if (coordinateSpace == NICoordinateSpace.DOCUMENT) rootScrollX.toFloat() else 0f,
-            if (coordinateSpace == NICoordinateSpace.DOCUMENT) {
-                rootScrollRouter.pageOffset() * scale
-            } else {
-                0f
-            },
+            if (coordinateSpace == NICoordinateSpace.DOCUMENT) documentY(scale) else 0f,
         )
     }
 
@@ -597,24 +740,15 @@ internal class NativeIslandsContainer(context: Context) : FrameLayout(context) {
                 host.visibility != View.VISIBLE ||
                 host.alpha == 0f ||
                 !screenRect(rect, scrollPath, coordinateSpace).contains(x, y) ||
-                scrollports.any {
-                    !screenRect(
-                        it.rect,
-                        emptyList(),
-                        NICoordinateSpace.DOCUMENT,
-                    ).contains(x, y)
-                }
+                scrollports.any { !scrollportRect(it).contains(x, y) }
             ) {
                 continue
             }
+            // A region scrolled out of its own scroller covers nothing, so it
+            // must not steal the tap. The island's own scrollports are already
+            // applied above; this is the same rule for the region.
             val excluded =
-                exclusions[id]?.any { region ->
-                    screenRect(
-                        region.rect,
-                        region.scrollPath,
-                        region.coordinateSpace,
-                    ).contains(x, y)
-                } ?: false
+                exclusions[id]?.any { region -> projectRegion(region).covers(x, y) } ?: false
             candidates.add(
                 NIHitCandidate(
                     id = id,
@@ -639,16 +773,7 @@ internal class NativeIslandsContainer(context: Context) : FrameLayout(context) {
             var visibleScreenRect = islandScreenRect
             for (scrollport in innerScrollState.scrollports(scrollPath)) {
                 visibleScreenRect =
-                    visibleScreenRect?.let {
-                        NIContainerGeometry.intersection(
-                            it,
-                            screenRect(
-                                scrollport.rect,
-                                emptyList(),
-                                NICoordinateSpace.DOCUMENT,
-                            ),
-                        )
-                    }
+                    visibleScreenRect?.let { NIContainerGeometry.intersection(it, scrollportRect(scrollport)) }
             }
             val visible =
                 host.visibility == View.VISIBLE &&

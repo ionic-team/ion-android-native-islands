@@ -78,6 +78,14 @@ internal class NIRootScrollRouter {
 
     fun pageOffset(): Float = documentOffset
 
+    /**
+     * Whether any routed owners are registered. Owners appear before the gesture
+     * that activates the carrier, so this is a topology question, not "is the
+     * carrier running". With no owners the router's document range is never set,
+     * so its clamped document offset must not be used as the document position.
+     */
+    fun hasRoutedOwners(): Boolean = owners.isNotEmpty()
+
     fun ownerAt(x: Float, y: Float): String? =
         owners.values
             .filter { container ->

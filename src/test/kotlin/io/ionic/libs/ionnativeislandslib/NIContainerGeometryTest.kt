@@ -1,6 +1,8 @@
 package io.ionic.libs.ionnativeislandslib
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class NIContainerGeometryTest {
@@ -115,5 +117,79 @@ class NIContainerGeometryTest {
                 NIViewRect(10f, 0f, 20f, 10f),
             ),
         )
+    }
+
+    @Test
+    fun `a region projects with the clip chain its own scroller imposes`() {
+        // Native spans Y 0..100, an upper web region spans Y 20..80, and that
+        // region's scroller exposes only Y 40..60. Subtracting the whole 20..80
+        // rect would leave missing native pixels where the web content is
+        // scrolled out of view, and treating it as covering 20..80 would let it
+        // steal taps it cannot receive.
+        val region = NIRegion(
+            rect = IslandRect(0f, 20f, 200f, 60f, 0f),
+            scrollPath = listOf("pane"),
+            coordinateSpace = NICoordinateSpace.DOCUMENT,
+        )
+        // The scrollport arrives already on screen, projected from its own
+        // origin, which is how a pane pinned to the viewport keeps the document
+        // displacement off its aperture.
+        val scrollport = NIViewRect(0f, 40f, 200f, 60f, 0f)
+        val projected = NIRegionProjection.project(region, listOf(scrollport)) { rect, path, space ->
+            assertEquals(listOf("pane"), path)
+            assertEquals(NICoordinateSpace.DOCUMENT, space)
+            NIViewRect(rect.x, rect.y, rect.x + rect.width, rect.y + rect.height, 0f)
+        }
+
+        assertEquals(20f, projected.rect.top)
+        assertEquals(80f, projected.rect.bottom)
+        assertEquals(40f, projected.clips.single().top)
+        assertEquals(60f, projected.clips.single().bottom)
+        // The clip chain decides coverage, so the hit test and the drawing clip
+        // agree on the surviving 40..60 band.
+        assertFalse(projected.covers(100f, 30f))
+        assertTrue(projected.covers(100f, 50f))
+        assertFalse(projected.covers(100f, 70f))
+        // Localized into island space so rebuildClip() can intersect the two.
+        val cutout = projected.asCutout(NIViewRect(0f, 0f, 200f, 100f, 0f), zoom = 1f)
+        assertEquals(20f, cutout.top)
+        assertEquals(80f, cutout.bottom)
+        assertEquals(40f, cutout.clips.single().top)
+        assertEquals(60f, cutout.clips.single().bottom)
+    }
+
+
+    @Test
+    fun `the production selector takes the document displacement off only document apertures`() {
+        // The same aperture under the same root displacement, differing only in
+        // the origin the web side reported. This calls the selection the
+        // container uses rather than restating it.
+        val aperture = NIScrollContainer(
+            id = "pane",
+            rect = IslandRect(10f, 100f, 200f, 50f, 0f),
+            contentWidth = 200f,
+            contentHeight = 400f,
+            offsetX = 0f,
+            offsetY = 0f,
+        )
+
+        val inFlow = NIContainerGeometry.scrollportRect(
+            aperture,
+            cssScale = 2f,
+            rootScrollX = 8f,
+            documentY = 40f,
+        )
+        val pinned = NIContainerGeometry.scrollportRect(
+            aperture.copy(coordinateSpace = NICoordinateSpace.VIEWPORT),
+            cssScale = 2f,
+            rootScrollX = 8f,
+            documentY = 40f,
+        )
+
+        // 10 and 100 at scale 2 is 20 and 200; in flow the displacement comes off.
+        assertEquals(12f, inFlow.left)
+        assertEquals(160f, inFlow.top)
+        assertEquals(20f, pinned.left)
+        assertEquals(200f, pinned.top)
     }
 }

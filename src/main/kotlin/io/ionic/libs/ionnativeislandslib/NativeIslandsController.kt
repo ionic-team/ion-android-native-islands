@@ -39,6 +39,20 @@ class NativeIslandsController(
     private var activityRef = WeakReference<Activity>(null)
     private var hostResumed = false
 
+    /**
+     * A sample captured against a layout that has not arrived yet. Each vector
+     * is complete, so only the newest is kept. Lives here rather than in the
+     * container because offsets can arrive before the container exists.
+     */
+    private class PendingOffsets(
+        val layoutSeq: Long,
+        val sequence: Long,
+        val offsets: List<NIScrollOffset>,
+        val settled: Boolean,
+    )
+
+    private var pendingOffsets: PendingOffsets? = null
+
     fun bind(webView: WebView?, activity: Activity?) {
         if (webView != null) webViewRef = WeakReference(webView)
         if (activity != null) activityRef = WeakReference(activity)
@@ -129,9 +143,6 @@ class NativeIslandsController(
                 }
             validateTopologyPath(scrollPath, scrollContainerPaths, "component '$id' scrollPath")
                 ?.let { return it }
-            if (coordinateSpace == "viewport" && scrollPath.isNotEmpty()) {
-                return "component '$id' viewport coordinateSpace requires an empty scrollPath"
-            }
             val motionDependencies =
                 validatePath(
                     component.opt("motionDependencies"),
@@ -237,9 +248,6 @@ class NativeIslandsController(
                     scrollContainerPaths,
                     "$name $index for '$id' scrollPath",
                 )?.let { return it }
-                if (coordinateSpace == "viewport" && scrollPath.isNotEmpty()) {
-                    return "$name $index for '$id' viewport coordinateSpace requires an empty scrollPath"
-                }
                 if (!componentMotionDependencies[id].orEmpty().containsAll(scrollPath)) {
                     return "component '$id' motionDependencies must include its $name scrollPath"
                 }
@@ -255,6 +263,8 @@ class NativeIslandsController(
         cutouts: JSONObject,
         scrollContainers: JSONArray,
         documentRange: Float = 0f,
+        layoutSeq: Long = -1L,
+        offsetSeq: Long = -1L,
         failure: (code: String, message: String) -> Unit = { _, _ -> },
         complete: () -> Unit = {},
     ) {
@@ -303,12 +313,33 @@ class NativeIslandsController(
                     offsetY = value.getDouble("offsetY").toFloat(),
                     scrollPath = stringList(value.getJSONArray("scrollPath")),
                     viewportFixed = value.optBoolean("viewportFixed", false),
+                    coordinateSpace =
+                        if (value.optString("coordinateSpace") == "viewport") {
+                            NICoordinateSpace.VIEWPORT
+                        } else {
+                            NICoordinateSpace.DOCUMENT
+                        },
                 ),
             )
         }
 
         mainHandler.post {
             ensureContainer()
+            // Admission first. Everything below replaces scene state or destroys
+            // islands the installed scene still shows, so a capture older than
+            // the installed one has to turn back before any of it runs. Not a
+            // failure: the newer layout it lost to is already applied.
+            if (!adoptSessionFormat(layoutSeq >= 0L)) {
+                failure(
+                    "invalid_request",
+                    "layout generation format does not match the rest of this session",
+                )
+                return@post
+            }
+            if (container?.acceptsLayout(layoutSeq) == false) {
+                complete()
+                return@post
+            }
             if (
                 parsedComponents.any { it.active && it.rect != null } &&
                 !hasUsableContainer()
@@ -387,8 +418,12 @@ class NativeIslandsController(
                 parsedCutouts,
                 parsedScrollContainers,
                 documentRange,
+                layoutSeq,
+                offsetSeq,
             )
             container?.setCompositingActive(accepted.any { it.active })
+            NITrace.layoutInstalled(layoutSeq)
+            container?.let(::drainPendingOffsets)
             complete()
         }
     }
@@ -397,6 +432,7 @@ class NativeIslandsController(
         sequence: Long,
         offsets: JSONArray,
         settled: Boolean,
+        layoutSeq: Long = -1L,
         failure: (code: String, message: String) -> Unit = { _, _ -> },
         complete: () -> Unit = {},
     ) {
@@ -411,22 +447,126 @@ class NativeIslandsController(
                 ),
             )
         }
+        NITrace.offsetQueued(sequence, layoutSeq)
         mainHandler.post {
-            when (
-                val result = container?.applyScrollOffsets(
-                    sequence,
-                    parsedOffsets,
-                    settled,
+            NITrace.offsetDequeued(sequence, layoutSeq)
+            val target = container
+            if (!adoptSessionFormat(layoutSeq >= 0L)) {
+                failure(
+                    "invalid_request",
+                    "scroll offsets must use the same generation format as this session",
                 )
-            ) {
-                null,
-                NIScrollOffsetResult.Applied,
-                NIScrollOffsetResult.Stale,
-                -> complete()
-                is NIScrollOffsetResult.Invalid ->
-                    failure("invalid_request", result.message)
+                return@post
+            }
+            if (target == null) {
+                // No container yet, so nothing can be installed. Hold the sample
+                // rather than acknowledge a position that was never applied.
+                holdOffsets(layoutSeq, sequence, parsedOffsets, settled)
+                complete()
+                return@post
+            }
+            NITrace.offsets(sequence, layoutSeq) {
+                when (val result = target.applyScrollOffsets(sequence, parsedOffsets, settled, layoutSeq)) {
+                    NIScrollOffsetResult.Applied -> {
+                        NITrace.offsetOutcome(sequence, "applied")
+                        complete()
+                    }
+
+                    NIScrollOffsetResult.Stale -> {
+                        NITrace.offsetOutcome(sequence, "stale")
+                        complete()
+                    }
+
+                    NIScrollOffsetResult.Future -> {
+                        NITrace.offsetOutcome(sequence, "held")
+                        holdOffsets(layoutSeq, sequence, parsedOffsets, settled)
+                        complete()
+                    }
+
+                    is NIScrollOffsetResult.Invalid -> {
+                        NITrace.offsetOutcome(sequence, "refused")
+                        failure("invalid_request", result.message)
+                    }
+                }
             }
         }
+    }
+
+    private fun holdOffsets(
+        layoutSeq: Long,
+        sequence: Long,
+        offsets: List<NIScrollOffset>,
+        settled: Boolean,
+    ) {
+        if (layoutSeq < 0L) return
+        val held = pendingOffsets
+        if (held != null && (held.layoutSeq > layoutSeq ||
+                (held.layoutSeq == layoutSeq && held.sequence >= sequence))
+        ) {
+            return
+        }
+        pendingOffsets = PendingOffsets(layoutSeq, sequence, offsets, settled)
+    }
+
+    /**
+     * Installs a held sample once its layout is in place. A hold older than the
+     * installed generation is dropped: that layout brought its own baseline and
+     * the hold can only move containers backwards. One still ahead is kept.
+     */
+    private fun drainPendingOffsets(target: NativeIslandsContainer) {
+        val held = pendingOffsets ?: return
+        val installed = target.installedLayoutSeq
+        if (installed < 0L) {
+            // An unversioned session can never install this hold's generation.
+            if (!sessionIsVersioned) {
+                pendingOffsets = null
+                reportScrollError(held.offsets, "scroll offsets were captured for a generation this session never uses")
+            }
+            return
+        }
+        if (held.layoutSeq > installed) return
+        pendingOffsets = null
+        if (held.layoutSeq < installed) return
+        NITrace.heldDrained(held.sequence, installed)
+        val result = target.applyScrollOffsets(held.sequence, held.offsets, held.settled, held.layoutSeq)
+        if (result is NIScrollOffsetResult.Invalid) reportScrollError(held.offsets, result.message)
+    }
+
+    /**
+     * Reports a failure against scroll containers. Their ids name containers,
+     * not islands, so they must not enter island lifecycle state; the producer
+     * routes this to its own scroll-failure handling.
+     */
+    /**
+     * The generation format this session uses, fixed by the first capture that
+     * arrives and cleared only at reset.
+     *
+     * It lives here, not on the container, because offsets can arrive before a
+     * container exists and are held rather than refused. Latching on the
+     * container meant those arrivals recorded nothing, so a later capture could
+     * still switch format.
+     */
+    private var sessionVersioned: Boolean? = null
+
+    private fun adoptSessionFormat(versioned: Boolean): Boolean {
+        val current = sessionVersioned ?: run {
+            sessionVersioned = versioned
+            return true
+        }
+        return current == versioned
+    }
+
+    /** Whether this session already uses generations. */
+    private val sessionIsVersioned: Boolean
+        get() = sessionVersioned == true
+
+    private fun reportScrollError(offsets: List<NIScrollOffset>, reason: String) {
+        events(
+            "scrollError",
+            JSONObject()
+                .put("containers", JSONArray(offsets.map(NIScrollOffset::id)))
+                .put("reason", reason),
+        )
     }
 
     private fun parseRegions(values: JSONObject): Map<String, List<NIRegion>> {
@@ -457,7 +597,12 @@ class NativeIslandsController(
         return parsed
     }
 
-    fun reset() {
+    /**
+     * Tears the session down. [complete] runs after the cleanup itself, not when
+     * it is queued, so a new producer cannot start sending layout 1 while the old
+     * session's watermarks and held offsets are still installed.
+     */
+    fun reset(complete: () -> Unit = {}) {
         mainHandler.post {
             // Preserve pointer ownership through reset: cancel the live native
             // target before destroying it, then swallow the orphaned stream until
@@ -467,7 +612,10 @@ class NativeIslandsController(
             islands.clear()
             initializedIslands.clear()
             lifecycle.reset()
+            pendingOffsets = null
+            sessionVersioned = null
             container?.setCompositingActive(false)
+            complete()
         }
     }
 
@@ -592,6 +740,7 @@ class NativeIslandsController(
         islands.clear()
         initializedIslands.clear()
         lifecycle.clear()
+        pendingOffsets = null
         container?.let { current ->
             val parent = current.parent as? ViewGroup
             val webView = webViewRef.get()
@@ -779,6 +928,19 @@ class NativeIslandsController(
                     result.ids
                 }
             paths[id] = scrollPath
+            // Optional, since an older web runtime sends no origin at all, but
+            // checked when present so a typo silently reads as document.
+            if (value.has("coordinateSpace")) {
+                val space = value.opt("coordinateSpace") as? String
+                    ?: return ScrollContainerValidation(
+                        error = "scroll container '$id' coordinateSpace must be a string",
+                    )
+                if (space != "document" && space != "viewport") {
+                    return ScrollContainerValidation(
+                        error = "scroll container '$id' has an invalid coordinateSpace",
+                    )
+                }
+            }
             val rect = value.optJSONObject("rect")
                 ?: return ScrollContainerValidation(
                     error = "scroll container '$id' rect must be an object",

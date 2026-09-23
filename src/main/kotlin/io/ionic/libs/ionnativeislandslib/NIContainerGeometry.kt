@@ -30,6 +30,26 @@ internal object NIContainerGeometry {
         return density * current / base
     }
 
+    /**
+     * One scrollport's aperture on screen. A pane pinned to the viewport does
+     * not move with the document, so the document displacement is taken off
+     * only when the aperture is described in document coordinates.
+     */
+    fun scrollportRect(
+        container: NIScrollContainer,
+        cssScale: Float,
+        rootScrollX: Float,
+        documentY: Float,
+    ): NIViewRect {
+        val fixedToViewport = container.coordinateSpace == NICoordinateSpace.VIEWPORT
+        return screenRect(
+            container.rect,
+            cssScale,
+            if (fixedToViewport) 0f else rootScrollX,
+            if (fixedToViewport) 0f else documentY,
+        )
+    }
+
     fun screenRect(
         rect: IslandRect,
         cssScale: Float,

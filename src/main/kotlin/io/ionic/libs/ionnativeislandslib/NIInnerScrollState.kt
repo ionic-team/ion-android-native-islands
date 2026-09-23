@@ -9,6 +9,13 @@ internal data class NIScrollContainer(
     val offsetY: Float,
     val scrollPath: List<String> = emptyList(),
     val viewportFixed: Boolean = false,
+    /**
+     * Where this scrollport's rect starts. A pane pinned to the viewport does
+     * not move with the document, so the document offset must not be taken off
+     * its aperture. Absent from an older web runtime, which only ever meant
+     * document.
+     */
+    val coordinateSpace: NICoordinateSpace = NICoordinateSpace.DOCUMENT,
 )
 
 internal data class NIScrollOffset(
@@ -19,7 +26,17 @@ internal data class NIScrollOffset(
 
 internal sealed interface NIScrollOffsetResult {
     data object Applied : NIScrollOffsetResult
+
+    /** Superseded. The installed scene already reflects a later capture. */
     data object Stale : NIScrollOffsetResult
+
+    /**
+     * Captured against a layout that has not arrived yet. Distinct from [Stale]
+     * because the sample may be the newest position that scroller will ever
+     * report, so dropping it can leave the scene wrong at rest forever.
+     */
+    data object Future : NIScrollOffsetResult
+
     data class Invalid(val message: String) : NIScrollOffsetResult
 }
 
@@ -35,8 +52,17 @@ internal class NIInnerScrollState {
     var isSettled = true
         private set
 
-    fun replaceTopology(values: List<NIScrollContainer>) {
+    /**
+     * Installs a topology with the offset sequence its inline offsets were
+     * captured at. A sample at or below that baseline is already folded in, so
+     * accepting one would move containers backwards.
+     */
+    fun replaceTopology(
+        values: List<NIScrollContainer>,
+        baselineSequence: Long = -1L,
+    ) {
         containers = values.associateBy(NIScrollContainer::id)
+        if (baselineSequence >= 0L) lastSequence = baselineSequence
     }
 
     fun clear() {

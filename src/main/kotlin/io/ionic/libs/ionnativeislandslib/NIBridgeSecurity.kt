@@ -161,6 +161,42 @@ data class NativeIslandsBridgeValidationError(
  * The shells intentionally validate before reading values so JSONObject/bridge
  * coercion cannot change the contract seen by the shared controller.
  */
+/**
+ * What this native library can do, reported when a layout is acknowledged.
+ *
+ * The web package and the native binary ship separately: a server can serve
+ * newer plugin JavaScript to an app whose installed library is older. So the
+ * web side cannot assume a behaviour it needs; it has to be told.
+ */
+object NativeIslandsCapabilities {
+    /**
+     * Offsets captured against a layout that is still in flight are held until
+     * that layout is installed, rather than dropped for naming containers this
+     * library has not heard of yet. A web runtime that sees this may stop
+     * waiting for each layout to be acknowledged before sending a sample.
+     */
+    const val HELD_OFFSETS = "heldOffsets"
+
+    /**
+     * An island whose coordinates start at the viewport may also sit inside a
+     * scrolling pane, which is what a pane pinned to the viewport produces.
+     * Libraries before this one refused that combination and failed the whole
+     * layout, so the web side has to know before it builds one. That is why
+     * this is reported when a session starts, not when a layout is accepted.
+     */
+    const val VIEWPORT_SCROLL_PATHS = "viewportScrollPaths"
+
+    /** Reported when a session starts, before any layout exists. */
+    @JvmStatic
+    fun sessionCapabilities(): JSONObject =
+        JSONObject()
+            .put(HELD_OFFSETS, true)
+            .put(VIEWPORT_SCROLL_PATHS, true)
+
+    @JvmStatic
+    fun layoutAcknowledgement(): JSONObject = JSONObject().put(HELD_OFFSETS, true)
+}
+
 object NativeIslandsBridgeValidator {
     private val security = NIBridgeSecurity()
 
@@ -283,6 +319,23 @@ object NativeIslandsBridgeValidator {
 
     private fun reject(message: String): Nothing =
         throw NIBridgeSecurityError("invalid_request", message)
+
+    /**
+     * Reads generation counters, or null when they are malformed. Absent
+     * together means a producer older than these fields and yields -1, which
+     * the scene accepts as ungenerationed. Present means every named key must
+     * be a non-negative safe integer, so a partial set cannot read as that
+     * sentinel and disable ordering without anyone noticing.
+     */
+    @JvmStatic
+    fun readGenerations(payload: JSONObject, vararg keys: String): List<Long>? {
+        if (keys.none(payload::has)) return keys.map { -1L }
+        return keys.map { key ->
+            val sequence = strictInteger(payload.opt(key)) ?: return null
+            if (sequence < 0L || sequence > NIInnerScrollState.MAX_SEQUENCE) return null
+            sequence
+        }
+    }
 
     private fun strictInteger(value: Any?): Long? {
         val number = strictNumber(value) ?: return null
