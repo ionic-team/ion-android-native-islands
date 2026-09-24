@@ -241,6 +241,7 @@ private class NativeIslandHost(context: Context) : FrameLayout(context) {
 internal class NativeIslandsContainer(context: Context) : FrameLayout(context) {
     private var webView: WebView? = null
     private var originalWebViewBackground: Drawable? = null
+    private var originalContainerBackground: Drawable? = null
     private val hosts = LinkedHashMap<String, NativeIslandHost>()
     private val documentRects = HashMap<String, IslandRect>()
     private var order: List<String> = emptyList()
@@ -277,7 +278,8 @@ internal class NativeIslandsContainer(context: Context) : FrameLayout(context) {
     fun attach(webView: WebView) {
         this.webView = webView
         originalWebViewBackground = webView.background
-        background = originalWebViewBackground?.constantState?.newDrawable(resources)?.mutate()
+        originalContainerBackground = originalWebViewBackground?.constantState?.newDrawable(resources)?.mutate()
+        restoreContainerBackground()
         initialWebScale = currentWebScale(webView)
         lastWebScale = initialWebScale
         scaleObserver = ViewTreeObserver.OnPreDrawListener {
@@ -315,6 +317,7 @@ internal class NativeIslandsContainer(context: Context) : FrameLayout(context) {
         }
         view?.background = originalWebViewBackground
         originalWebViewBackground = null
+        originalContainerBackground = null
         scaleObserver = null
         ViewCompat.setOnApplyWindowInsetsListener(this, null)
         onIslandVisibility = null
@@ -372,6 +375,7 @@ internal class NativeIslandsContainer(context: Context) : FrameLayout(context) {
     }
 
     fun removeAllIslands() {
+        restoreContainerBackground()
         hosts.values.toList().forEach { host ->
             cancelDetachedGesture(host)
             removeView(host)
@@ -427,8 +431,10 @@ internal class NativeIslandsContainer(context: Context) : FrameLayout(context) {
         documentRange: Float = 0f,
         layoutSeq: Long = -1L,
         offsetSeq: Long = -1L,
+        canvasColor: Int? = null,
     ) {
         if (!acceptsLayout(layoutSeq)) return
+        if (canvasColor == null) restoreContainerBackground() else setBackgroundColor(canvasColor)
         if (layoutSeq >= 0L) acceptedLayoutSeq = layoutSeq
         this.order = order
         this.exclusions = exclusions
@@ -542,6 +548,10 @@ internal class NativeIslandsContainer(context: Context) : FrameLayout(context) {
                     ?.newDrawable(resources)
                     ?.mutate()
         }
+    }
+
+    private fun restoreContainerBackground() {
+        background = originalContainerBackground?.constantState?.newDrawable(resources)?.mutate()
     }
 
     private fun applyOrder() {

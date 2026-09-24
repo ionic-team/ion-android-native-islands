@@ -2,6 +2,7 @@ package io.ionic.libs.ionnativeislandslib
 
 import android.app.Activity
 import android.content.Context
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.view.View
@@ -29,7 +30,9 @@ private fun nativeIslandJsonValue(value: Any?): Any = when (value) {
 class NativeIslandsController(
     private val events: (event: String, payload: JSONObject) -> Unit,
 ) {
-    private val mainHandler = Handler(Looper.getMainLooper())
+    private val mainHandler =
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) Handler.createAsync(Looper.getMainLooper())
+        else Handler(Looper.getMainLooper())
     private val security = NIBridgeSecurity()
     private val islands = HashMap<String, NativeIsland>()
     private val initializedIslands = HashSet<String>()
@@ -38,6 +41,7 @@ class NativeIslandsController(
     private var webViewRef = WeakReference<WebView>(null)
     private var activityRef = WeakReference<Activity>(null)
     private var hostResumed = false
+    @Volatile private var disposed = false
 
     /**
      * A sample captured against a layout that has not arrived yet. Each vector
@@ -54,11 +58,13 @@ class NativeIslandsController(
     private var pendingOffsets: PendingOffsets? = null
 
     fun bind(webView: WebView?, activity: Activity?) {
+        if (disposed) return
         if (webView != null) webViewRef = WeakReference(webView)
         if (activity != null) activityRef = WeakReference(activity)
     }
 
     fun ensureContainer() {
+        if (disposed) return
         if (Looper.myLooper() != Looper.getMainLooper()) {
             mainHandler.post(::ensureContainer)
             return
@@ -265,6 +271,7 @@ class NativeIslandsController(
         documentRange: Float = 0f,
         layoutSeq: Long = -1L,
         offsetSeq: Long = -1L,
+        canvasColor: String? = null,
         failure: (code: String, message: String) -> Unit = { _, _ -> },
         complete: () -> Unit = {},
     ) {
@@ -324,6 +331,10 @@ class NativeIslandsController(
         }
 
         mainHandler.post {
+            if (disposed) {
+                failure("internal_error", "Native Islands controller is disposed.")
+                return@post
+            }
             ensureContainer()
             // Admission first. Everything below replaces scene state or destroys
             // islands the installed scene still shows, so a capture older than
@@ -420,6 +431,7 @@ class NativeIslandsController(
                 documentRange,
                 layoutSeq,
                 offsetSeq,
+                canvasColor?.let(android.graphics.Color::parseColor),
             )
             container?.setCompositingActive(accepted.any { it.active })
             NITrace.layoutInstalled(layoutSeq)
@@ -450,6 +462,10 @@ class NativeIslandsController(
         NITrace.offsetQueued(sequence, layoutSeq)
         mainHandler.post {
             NITrace.offsetDequeued(sequence, layoutSeq)
+            if (disposed) {
+                failure("internal_error", "Native Islands controller is disposed.")
+                return@post
+            }
             val target = container
             if (!adoptSessionFormat(layoutSeq >= 0L)) {
                 failure(
@@ -604,6 +620,10 @@ class NativeIslandsController(
      */
     fun reset(complete: () -> Unit = {}) {
         mainHandler.post {
+            if (disposed) {
+                complete()
+                return@post
+            }
             // Preserve pointer ownership through reset: cancel the live native
             // target before destroying it, then swallow the orphaned stream until
             // the original gesture ends.
@@ -628,6 +648,10 @@ class NativeIslandsController(
         complete: (JSONObject) -> Unit,
     ) {
         mainHandler.post {
+            if (disposed) {
+                complete(error("internal_error", "Native Islands controller is disposed."))
+                return@post
+            }
             val registeredType = lifecycle.type(island)
             if (registeredType != null && registeredType != requestedType) {
                 complete(
@@ -711,6 +735,7 @@ class NativeIslandsController(
     }
 
     fun onHostResume() {
+        if (disposed) return
         if (Looper.myLooper() != Looper.getMainLooper()) {
             mainHandler.post(::onHostResume)
             return
@@ -720,6 +745,7 @@ class NativeIslandsController(
     }
 
     fun onHostPause() {
+        if (disposed) return
         if (Looper.myLooper() != Looper.getMainLooper()) {
             mainHandler.post(::onHostPause)
             return
@@ -733,6 +759,8 @@ class NativeIslandsController(
             mainHandler.post(::dispose)
             return
         }
+        if (disposed) return
+        disposed = true
         // The container must synthesize ACTION_CANCEL before component teardown.
         // Terminal disposal may clear the orphan latch immediately afterward.
         container?.removeAllIslands()
@@ -741,6 +769,7 @@ class NativeIslandsController(
         initializedIslands.clear()
         lifecycle.clear()
         pendingOffsets = null
+        sessionVersioned = null
         container?.let { current ->
             val parent = current.parent as? ViewGroup
             val webView = webViewRef.get()

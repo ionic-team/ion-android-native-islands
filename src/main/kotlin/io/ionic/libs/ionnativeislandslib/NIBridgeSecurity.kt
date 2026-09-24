@@ -185,6 +185,7 @@ object NativeIslandsCapabilities {
      * this is reported when a session starts, not when a layout is accepted.
      */
     const val VIEWPORT_SCROLL_PATHS = "viewportScrollPaths"
+    const val CANVAS_COLOR = "canvasColor"
 
     /** Reported when a session starts, before any layout exists. */
     @JvmStatic
@@ -192,6 +193,7 @@ object NativeIslandsCapabilities {
         JSONObject()
             .put(HELD_OFFSETS, true)
             .put(VIEWPORT_SCROLL_PATHS, true)
+            .put(CANVAS_COLOR, true)
 
     @JvmStatic
     fun layoutAcknowledgement(): JSONObject = JSONObject().put(HELD_OFFSETS, true)
@@ -243,6 +245,11 @@ object NativeIslandsBridgeValidator {
                 ) {
                     reject("applyLayout documentRange must be a safe non-negative number")
                 }
+            }
+            if (payload.has("canvasColor") &&
+                (payload.opt("canvasColor") as? String)?.matches(Regex("#[0-9a-fA-F]{6}")) != true
+            ) {
+                reject("applyLayout canvasColor must be an opaque hex color")
             }
         }
 
