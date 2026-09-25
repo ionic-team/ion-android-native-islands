@@ -392,28 +392,18 @@ class NativeIslandsController(
                     registration?.requiresUnobscuredSurface == true &&
                     (
                         component.plane != NIHostPlane.OVERLAY ||
-                            surfaceCutouts.any { it.rect.cornerRadius != 0f } ||
                             parsedExclusions[component.id].orEmpty().any { it !in surfaceCutouts }
                     )
                 ) {
                     reportError(
                         component.id,
-                        "unsupported_surface: protected native surface must remain unobscured",
+                        "unsupported_surface: protected native surface is below the WebView or shown where it cannot take touches",
                     )
                     accepted.add(component.copy(rect = null, active = false))
                     continue
                 }
                 if (component.active) {
                     if (!ensureIsland(component.id, component.type)) {
-                        accepted.add(component.copy(rect = null, active = false))
-                        continue
-                    }
-                    if (
-                        registration?.requiresUnobscuredSurface == true &&
-                        surfaceCutouts.isNotEmpty() &&
-                        islands[component.id] !is NativeIslandSurfaceClip
-                    ) {
-                        reportError(component.id, "unsupported_surface: protected native surface cannot be clipped")
                         accepted.add(component.copy(rect = null, active = false))
                         continue
                     }
