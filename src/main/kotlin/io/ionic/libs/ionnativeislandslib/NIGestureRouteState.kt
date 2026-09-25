@@ -24,6 +24,11 @@ internal class NIGestureRouteState<T> {
         return Route(targetForEvent, consume)
     }
 
+    /** Gives the rest of the gesture to [target]; the caller cancels the previous owner. */
+    fun handOff(target: T) {
+        current = target
+    }
+
     fun detach(target: T): Boolean {
         if (current !== target) return false
         current = null

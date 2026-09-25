@@ -11,6 +11,7 @@ import android.graphics.RectF
 import android.graphics.drawable.Drawable
 import android.view.MotionEvent
 import android.view.View
+import android.view.ViewConfiguration
 import android.view.ViewOutlineProvider
 import android.view.ViewTreeObserver
 import android.webkit.WebView
@@ -335,6 +336,12 @@ internal class NativeIslandsContainer(context: Context) : FrameLayout(context) {
     private var generationAware: Boolean? = null
 
     private var lastRoutedEvent: MotionEvent? = null
+    private class IslandGesture(val down: MotionEvent, val scrollsX: Boolean, val scrollsY: Boolean) {
+        var claimed = false
+    }
+
+    private var islandGesture: IslandGesture? = null
+    private val touchSlop = ViewConfiguration.get(context).scaledTouchSlop.toFloat()
     var onIslandVisibility: ((String, Boolean) -> Unit)? = null
 
     fun attach(webView: WebView) {
@@ -387,6 +394,8 @@ internal class NativeIslandsContainer(context: Context) : FrameLayout(context) {
         gestureRoute.clear()
         lastRoutedEvent?.recycle()
         lastRoutedEvent = null
+        islandGesture?.down?.recycle()
+        islandGesture = null
         webView = null
         background = null
     }
@@ -760,22 +769,75 @@ internal class NativeIslandsContainer(context: Context) : FrameLayout(context) {
             MotionEvent.ACTION_CANCEL -> NIGestureRouteState.Action.CANCEL
             else -> NIGestureRouteState.Action.MOVE
         }
-        val downTarget =
-            if (event.actionMasked == MotionEvent.ACTION_DOWN) {
-                pickTarget(event.x, event.y).island?.let(hosts::get) ?: webView
-            } else {
-                null
+        var downTarget: View? = null
+        if (event.actionMasked == MotionEvent.ACTION_DOWN) {
+            val island = pickTarget(event.x, event.y).island?.takeIf(hosts::containsKey)
+            downTarget = island?.let(hosts::get) ?: webView
+            islandGesture?.down?.recycle()
+            islandGesture = island?.let {
+                val (scrollsX, scrollsY) = scrollAxes(it)
+                IslandGesture(MotionEvent.obtain(event), scrollsX, scrollsY)
             }
+        }
         val route = gestureRoute.route(action, downTarget)
         val target = route.target
         if (target == null) return if (route.consume) true else super.dispatchTouchEvent(event)
-        if (event.actionMasked == MotionEvent.ACTION_DOWN && target === webView) {
-            val scale = cssScale()
-            rootScrollRouter.select(
-                rootScrollRouter.ownerAt(event.x / scale, event.y / scale),
-                target.scrollY / scale,
-            )
+        if (event.actionMasked == MotionEvent.ACTION_MOVE && handOffToWeb(target, event)) return true
+        if (event.actionMasked == MotionEvent.ACTION_DOWN && target === webView) selectRootOwner(event, target as WebView)
+        forward(target, event)
+        if (event.actionMasked == MotionEvent.ACTION_UP || event.actionMasked == MotionEvent.ACTION_CANCEL) {
+            lastRoutedEvent?.recycle()
+            lastRoutedEvent = null
+            islandGesture?.down?.recycle()
+            islandGesture = null
         }
+        return true
+    }
+
+    override fun requestDisallowInterceptTouchEvent(disallowIntercept: Boolean) {
+        if (disallowIntercept) islandGesture?.claimed = true
+        super.requestDisallowInterceptTouchEvent(disallowIntercept)
+    }
+
+    /**
+     * Moves a drag that began on an island to the WebView, as a ScrollView takes
+     * a drag from its child. The WebView receives the original DOWN, then this move.
+     */
+    private fun handOffToWeb(target: View, event: MotionEvent): Boolean {
+        val gesture = islandGesture ?: return false
+        val web = webView ?: return false
+        if (gesture.claimed || event.pointerCount != 1) return false
+        val dx = event.x - gesture.down.x
+        val dy = event.y - gesture.down.y
+        if (!NITouchHandoff.shouldHandOff(dx, dy, touchSlop, gesture.scrollsX, gesture.scrollsY)) return false
+        gestureRoute.handOff(web)
+        sendCancel(target)
+        islandGesture = null
+        selectRootOwner(gesture.down, web)
+        forward(web, gesture.down)
+        gesture.down.recycle()
+        forward(web, event)
+        return true
+    }
+
+    private fun scrollAxes(island: String): Pair<Boolean, Boolean> {
+        val containers = innerScrollState.scrollports(componentScrollPaths[island].orEmpty())
+        val inDocument = componentCoordinateSpaces[island] != NICoordinateSpace.VIEWPORT
+        val documentScrolls =
+            inDocument && webView?.let { it.canScrollVertically(1) || it.canScrollVertically(-1) } == true
+        return containers.any { it.contentWidth - it.rect.width > 0.5f } to
+            (documentScrolls || containers.any { it.contentHeight - it.rect.height > 0.5f })
+    }
+
+    private fun selectRootOwner(event: MotionEvent, web: WebView) {
+        val scale = cssScale()
+        rootScrollRouter.select(
+            rootScrollRouter.ownerAt(event.x / scale, event.y / scale),
+            web.scrollY / scale,
+        )
+    }
+
+    private fun forward(target: View, event: MotionEvent) {
         val copy = MotionEvent.obtain(event)
         copy.offsetLocation(-target.x, -target.y)
         val scaleX = target.scaleX.takeIf { it.isFinite() && it > 0f } ?: 1f
@@ -787,22 +849,20 @@ internal class NativeIslandsContainer(context: Context) : FrameLayout(context) {
         lastRoutedEvent = MotionEvent.obtain(copy)
         target.dispatchTouchEvent(copy)
         copy.recycle()
-        if (event.actionMasked == MotionEvent.ACTION_UP || event.actionMasked == MotionEvent.ACTION_CANCEL) {
-            lastRoutedEvent?.recycle()
-            lastRoutedEvent = null
-        }
-        return true
+    }
+
+    private fun sendCancel(target: View) {
+        val previous = lastRoutedEvent ?: return
+        val cancel = MotionEvent.obtain(previous)
+        cancel.action = MotionEvent.ACTION_CANCEL
+        target.dispatchTouchEvent(cancel)
+        cancel.recycle()
     }
 
     private fun cancelDetachedGesture(target: View) {
         if (!gestureRoute.detach(target)) return
-        lastRoutedEvent?.let { previous ->
-            val cancel = MotionEvent.obtain(previous)
-            cancel.action = MotionEvent.ACTION_CANCEL
-            target.dispatchTouchEvent(cancel)
-            cancel.recycle()
-            previous.recycle()
-        }
+        sendCancel(target)
+        lastRoutedEvent?.recycle()
         lastRoutedEvent = null
     }
 

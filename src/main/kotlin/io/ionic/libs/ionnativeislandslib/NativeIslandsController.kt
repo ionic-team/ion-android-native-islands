@@ -9,6 +9,7 @@ import android.view.View
 import android.view.ViewGroup
 import android.webkit.WebView
 import android.widget.FrameLayout
+import androidx.annotation.MainThread
 import org.json.JSONArray
 import org.json.JSONObject
 import java.lang.ref.WeakReference
@@ -460,61 +461,107 @@ class NativeIslandsController(
         failure: (code: String, message: String) -> Unit = { _, _ -> },
         complete: () -> Unit = {},
     ) {
-        val parsedOffsets = ArrayList<NIScrollOffset>()
-        for (index in 0 until offsets.length()) {
-            val value = offsets.getJSONObject(index)
-            parsedOffsets.add(
-                NIScrollOffset(
-                    id = value.getString("id"),
-                    x = value.getDouble("x").toFloat(),
-                    y = value.getDouble("y").toFloat(),
-                ),
-            )
-        }
+        val parsedOffsets = parseOffsets(offsets)
         NITrace.offsetQueued(sequence, layoutSeq)
         mainHandler.post {
-            NITrace.offsetDequeued(sequence, layoutSeq)
-            if (disposed) {
-                failure("internal_error", "Native Islands controller is disposed.")
-                return@post
-            }
-            val target = container
-            if (!adoptSessionFormat(layoutSeq >= 0L)) {
-                failure(
-                    "invalid_request",
-                    "scroll offsets must use the same generation format as this session",
-                )
-                return@post
-            }
-            if (target == null) {
-                // No container yet, so nothing can be installed. Hold the sample
-                // rather than acknowledge a position that was never applied.
-                holdOffsets(layoutSeq, sequence, parsedOffsets, settled, documentOffsetY)
-                complete()
-                return@post
-            }
-            NITrace.offsets(sequence, layoutSeq) {
-                when (val result = target.applyScrollOffsets(sequence, parsedOffsets, settled, layoutSeq, documentOffsetY)) {
-                    NIScrollOffsetResult.Applied -> {
-                        NITrace.offsetOutcome(sequence, "applied")
-                        complete()
-                    }
+            applyOffsetsOnMain(sequence, parsedOffsets, settled, layoutSeq, documentOffsetY, failure, complete)
+        }
+    }
 
-                    NIScrollOffsetResult.Stale -> {
-                        NITrace.offsetOutcome(sequence, "stale")
-                        complete()
-                    }
+    /**
+     * Applies a JSON offset sample from [NativeIslandsScrollChannel]. There is no
+     * call to answer, so a refusal is sent as a `scrollRejected` event.
+     */
+    @MainThread
+    fun receiveScrollOffsets(message: String) {
+        if (disposed) return
+        val envelope = try {
+            JSONObject(message)
+        } catch (_: org.json.JSONException) {
+            reportScrollRejected("scroll offsets must be a JSON object")
+            return
+        }
+        NativeIslandsBridgeValidator.validateScrollOffsetsOperation(envelope)?.let { error ->
+            reportScrollRejected(error.message)
+            return
+        }
+        val layoutSeq = NativeIslandsBridgeValidator.readGenerations(envelope, "layoutSeq")?.get(0)
+        if (layoutSeq == null) {
+            reportScrollRejected("layoutSeq must be a non-negative integer")
+            return
+        }
+        val sequence = (envelope.opt("sequence") as Number).toLong()
+        NITrace.offsetQueued(sequence, layoutSeq)
+        applyOffsetsOnMain(
+            sequence,
+            parseOffsets(envelope.getJSONArray("offsets")),
+            envelope.optBoolean("settled", false),
+            layoutSeq,
+            (envelope.opt("documentOffsetY") as? Number)?.toFloat(),
+            failure = { _, reason -> reportScrollRejected(reason) },
+        )
+    }
 
-                    NIScrollOffsetResult.Future -> {
-                        NITrace.offsetOutcome(sequence, "held")
-                        holdOffsets(layoutSeq, sequence, parsedOffsets, settled, documentOffsetY)
-                        complete()
-                    }
+    private fun parseOffsets(offsets: JSONArray): List<NIScrollOffset> =
+        List(offsets.length()) { index ->
+            val value = offsets.getJSONObject(index)
+            NIScrollOffset(
+                id = value.getString("id"),
+                x = value.getDouble("x").toFloat(),
+                y = value.getDouble("y").toFloat(),
+            )
+        }
 
-                    is NIScrollOffsetResult.Invalid -> {
-                        NITrace.offsetOutcome(sequence, "refused")
-                        failure("invalid_request", result.message)
-                    }
+    private fun applyOffsetsOnMain(
+        sequence: Long,
+        parsedOffsets: List<NIScrollOffset>,
+        settled: Boolean,
+        layoutSeq: Long,
+        documentOffsetY: Float?,
+        failure: (code: String, message: String) -> Unit,
+        complete: () -> Unit = {},
+    ) {
+        NITrace.offsetDequeued(sequence, layoutSeq)
+        if (disposed) {
+            failure("internal_error", "Native Islands controller is disposed.")
+            return
+        }
+        val target = container
+        if (!adoptSessionFormat(layoutSeq >= 0L)) {
+            failure(
+                "invalid_request",
+                "scroll offsets must use the same generation format as this session",
+            )
+            return
+        }
+        if (target == null) {
+            // No container yet, so nothing can be installed. Hold the sample
+            // rather than acknowledge a position that was never applied.
+            holdOffsets(layoutSeq, sequence, parsedOffsets, settled, documentOffsetY)
+            complete()
+            return
+        }
+        NITrace.offsets(sequence, layoutSeq) {
+            when (val result = target.applyScrollOffsets(sequence, parsedOffsets, settled, layoutSeq, documentOffsetY)) {
+                NIScrollOffsetResult.Applied -> {
+                    NITrace.offsetOutcome(sequence, "applied")
+                    complete()
+                }
+
+                NIScrollOffsetResult.Stale -> {
+                    NITrace.offsetOutcome(sequence, "stale")
+                    complete()
+                }
+
+                NIScrollOffsetResult.Future -> {
+                    NITrace.offsetOutcome(sequence, "held")
+                    holdOffsets(layoutSeq, sequence, parsedOffsets, settled, documentOffsetY)
+                    complete()
+                }
+
+                is NIScrollOffsetResult.Invalid -> {
+                    NITrace.offsetOutcome(sequence, "refused")
+                    failure("invalid_request", result.message)
                 }
             }
         }
@@ -588,6 +635,10 @@ class NativeIslandsController(
     /** Whether this session already uses generations. */
     private val sessionIsVersioned: Boolean
         get() = sessionVersioned == true
+
+    private fun reportScrollRejected(reason: String) {
+        events("scrollRejected", JSONObject().put("reason", reason))
+    }
 
     private fun reportScrollError(offsets: List<NIScrollOffset>, reason: String) {
         events(
