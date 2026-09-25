@@ -6,6 +6,7 @@ import android.graphics.Color
 import android.graphics.Matrix
 import android.graphics.Outline
 import android.graphics.Path
+import android.graphics.Rect
 import android.graphics.RectF
 import android.graphics.drawable.Drawable
 import android.view.MotionEvent
@@ -18,6 +19,8 @@ import androidx.core.graphics.withClip
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import kotlin.math.roundToInt
+import kotlin.math.ceil
+import kotlin.math.floor
 
 internal data class IslandRect(
     val x: Float,
@@ -159,13 +162,70 @@ internal object NIVisualCutoutGeometry {
         cutouts.map { cutout -> localizeOne(island, cutout, zoom) }
 }
 
-private class NativeIslandHost(context: Context) : FrameLayout(context) {
+internal object NIProtectedClipGeometry {
+    private fun intersect(a: NIViewRect, b: NIVisualCutout): NIViewRect? {
+        val left = maxOf(a.left, b.left)
+        val top = maxOf(a.top, b.top)
+        val right = minOf(a.right, b.right)
+        val bottom = minOf(a.bottom, b.bottom)
+        return if (left < right && top < bottom) NIViewRect(left, top, right, bottom) else null
+    }
+
+    fun visibleRect(
+        width: Int,
+        height: Int,
+        viewport: NIVisualCutout,
+        scrollports: List<NIVisualCutout>,
+        cutouts: List<NIVisualCutout>,
+    ): NIViewRect? {
+        if (viewport.cornerRadius != 0f) return null
+        var visible = intersect(NIViewRect(0f, 0f, width.toFloat(), height.toFloat()), viewport)
+            ?: return NIViewRect(0f, 0f, 0f, 0f)
+        for (clip in scrollports) {
+            if (clip.cornerRadius != 0f) return null
+            visible = intersect(visible, clip) ?: return NIViewRect(0f, 0f, 0f, 0f)
+        }
+        for (cutout in cutouts) {
+            if (cutout.cornerRadius != 0f || cutout.clips.any { it.cornerRadius != 0f }) return null
+            var covered: NIViewRect? = NIViewRect(cutout.left, cutout.top, cutout.right, cutout.bottom)
+            for (clip in cutout.clips) covered = covered?.let { intersect(it, clip) }
+            val region = covered ?: continue
+            val overlap = intersect(visible, NIVisualCutout(region.left, region.top, region.right, region.bottom, 0f)) ?: continue
+            visible = when {
+                overlap.left <= visible.left && overlap.right >= visible.right && overlap.top <= visible.top ->
+                    visible.copy(top = overlap.bottom)
+                overlap.left <= visible.left && overlap.right >= visible.right && overlap.bottom >= visible.bottom ->
+                    visible.copy(bottom = overlap.top)
+                overlap.top <= visible.top && overlap.bottom >= visible.bottom && overlap.left <= visible.left ->
+                    visible.copy(left = overlap.right)
+                overlap.top <= visible.top && overlap.bottom >= visible.bottom && overlap.right >= visible.right ->
+                    visible.copy(right = overlap.left)
+                else -> return null
+            }
+        }
+        return visible
+    }
+}
+
+private class NativeIslandHost(context: Context, private val protectedSurface: NativeIslandSurfaceClip?) : FrameLayout(context) {
     private var cutouts: List<NIVisualCutout> = emptyList()
     private var scrollports: List<NIVisualCutout> = emptyList()
+    private var viewport: NIVisualCutout? = null
     private var clipDirty = true
     private val visiblePath = Path()
     private val cutoutPath = Path()
     private val clipPath = Path()
+
+    init {
+        protectedSurface?.setVisibleRect(Rect())
+    }
+
+    fun setProtectedClip(viewport: NIVisualCutout) {
+        this.viewport = viewport
+        protectedSurface?.setVisibleRect(NIProtectedClipGeometry.visibleRect(width, height, viewport, scrollports, cutouts)?.let {
+            Rect(ceil(it.left).toInt(), ceil(it.top).toInt(), floor(it.right).toInt(), floor(it.bottom).toInt())
+        } ?: Rect())
+    }
 
     fun setCutouts(value: List<NIVisualCutout>) {
         if (cutouts == value) return
@@ -184,6 +244,7 @@ private class NativeIslandHost(context: Context) : FrameLayout(context) {
     override fun onSizeChanged(width: Int, height: Int, oldWidth: Int, oldHeight: Int) {
         super.onSizeChanged(width, height, oldWidth, oldHeight)
         clipDirty = true
+        viewport?.let(::setProtectedClip)
     }
 
     override fun dispatchDraw(canvas: Canvas) {
@@ -253,6 +314,7 @@ internal class NativeIslandsContainer(context: Context) : FrameLayout(context) {
     private var componentCoordinateSpaces: Map<String, NICoordinateSpace> = emptyMap()
     private val innerScrollState = NIInnerScrollState()
     private val rootScrollRouter = NIRootScrollRouter()
+    private var bridgeDocumentOffsetY: Float? = null
     private val gestureRoute = NIGestureRouteState<View>()
     private val visibleIds = HashSet<String>()
     private val density = resources.displayMetrics.density
@@ -333,9 +395,10 @@ internal class NativeIslandsContainer(context: Context) : FrameLayout(context) {
         id: String,
         view: View,
         accessibility: NativeIslandAccessibility,
+        protectedSurface: NativeIslandSurfaceClip? = null,
     ) {
         hosts.remove(id)?.let(::removeView)
-        val host = NativeIslandHost(context).apply {
+        val host = NativeIslandHost(context, protectedSurface).apply {
             visibility = View.GONE
             pivotX = 0f
             pivotY = 0f
@@ -391,6 +454,7 @@ internal class NativeIslandsContainer(context: Context) : FrameLayout(context) {
         componentCoordinateSpaces = emptyMap()
         innerScrollState.clear()
         rootScrollRouter.clear()
+        bridgeDocumentOffsetY = null
         order = emptyList()
         // A new producer restarts its counters and may use a different format,
         // so a retained watermark would refuse every capture of the next session.
@@ -447,6 +511,7 @@ internal class NativeIslandsContainer(context: Context) : FrameLayout(context) {
         componentCoordinateSpaces =
             components.associate { component -> component.id to component.coordinateSpace }
         innerScrollState.replaceTopology(scrollContainers, offsetSeq)
+        if (scrollContainers.isEmpty()) bridgeDocumentOffsetY = null
         rootScrollRouter.replaceTopology(
             scrollContainers,
             (webView?.scrollY ?: 0) / cssScale(),
@@ -514,6 +579,7 @@ internal class NativeIslandsContainer(context: Context) : FrameLayout(context) {
         offsets: List<NIScrollOffset>,
         settled: Boolean,
         layoutSeq: Long = -1L,
+        documentOffsetY: Float? = null,
     ): NIScrollOffsetResult {
         if (!matchesSessionFormat(layoutSeq >= 0L)) {
             return NIScrollOffsetResult.Invalid(
@@ -532,6 +598,7 @@ internal class NativeIslandsContainer(context: Context) : FrameLayout(context) {
         }
         val result = innerScrollState.apply(sequence, offsets, settled)
         if (result === NIScrollOffsetResult.Applied) {
+            if (documentOffsetY != null) bridgeDocumentOffsetY = documentOffsetY
             webView?.let { repositionAll(it.scrollX, it.scrollY) }
         }
         return result
@@ -603,6 +670,13 @@ internal class NativeIslandsContainer(context: Context) : FrameLayout(context) {
                     zoom,
                 ),
             )
+            host.setProtectedClip(
+                NIVisualCutoutGeometry.localizeOne(
+                    screenRect,
+                    NIViewRect(0f, 0f, width.toFloat(), height.toFloat()),
+                    zoom,
+                ),
+            )
         }
         notifyVisibility()
     }
@@ -641,13 +715,11 @@ internal class NativeIslandsContainer(context: Context) : FrameLayout(context) {
         scrollX: Int,
     ): List<NIViewRect> = innerScrollState.scrollports(scrollPath).map { scrollportRect(it, scale, scrollX) }
 
-    /**
-     * Document-space Y displacement in device pixels. Mirrors the X term, which
-     * already reads the WebView directly, so both axes agree when no routed
-     * owners exist. Already in view pixels, so it is not scaled again.
-     */
+    /** Bridge offsets are CSS pixels; WebView scroll offsets are device pixels. */
     private fun documentY(scale: Float): Float =
-        if (rootScrollRouter.hasRoutedOwners()) {
+        if (bridgeDocumentOffsetY != null) {
+            bridgeDocumentOffsetY!! * scale
+        } else if (rootScrollRouter.hasRoutedOwners()) {
             rootScrollRouter.pageOffset() * scale
         } else {
             (webView?.scrollY ?: 0).toFloat()

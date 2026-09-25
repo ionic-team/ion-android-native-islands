@@ -266,6 +266,11 @@ object NativeIslandsBridgeValidator {
             val offsets = payload.opt("offsets") as? JSONArray
                 ?: reject("applyScrollOffsets offsets must be an array")
             if (offsets.length() > 256) reject("too many scroll offsets")
+            if (payload.has("documentOffsetY") &&
+                !NIGeometryValidation.validCoordinate(strictNumber(payload.opt("documentOffsetY")))
+            ) {
+                reject("applyScrollOffsets documentOffsetY must be a safe coordinate")
+            }
             val ids = HashSet<String>()
             for (index in 0 until offsets.length()) {
                 val value = offsets.optJSONObject(index)

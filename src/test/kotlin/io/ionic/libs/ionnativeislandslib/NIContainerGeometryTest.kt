@@ -68,6 +68,32 @@ class NIContainerGeometryTest {
     }
 
     @Test
+    fun `protected surface clips a rectangular cover within its scrollport`() {
+        val result = NIProtectedClipGeometry.visibleRect(
+            120,
+            50,
+            NIVisualCutout(-10f, -10f, 130f, 60f, 0f),
+            emptyList(),
+            listOf(NIVisualCutout(-5f, 30f, 125f, 50f, 0f, listOf(NIVisualCutout(-10f, 0f, 130f, 50f, 0f)))),
+        )
+
+        assertEquals(NIViewRect(0f, 0f, 120f, 30f), result)
+    }
+
+    @Test
+    fun `protected surface rejects a hole in its visible center`() {
+        val result = NIProtectedClipGeometry.visibleRect(
+            120,
+            50,
+            NIVisualCutout(0f, 0f, 120f, 50f, 0f),
+            emptyList(),
+            listOf(NIVisualCutout(10f, 10f, 110f, 40f, 0f)),
+        )
+
+        assertEquals(null, result)
+    }
+
+    @Test
     fun `screen-space cutouts support mixed coordinate spaces`() {
         val result = NIVisualCutoutGeometry.localize(
             island = NIViewRect(100f, 200f, 500f, 400f, 20f),

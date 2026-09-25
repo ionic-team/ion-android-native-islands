@@ -53,6 +53,7 @@ class NativeIslandsController(
         val sequence: Long,
         val offsets: List<NIScrollOffset>,
         val settled: Boolean,
+        val documentOffsetY: Float?,
     )
 
     private var pendingOffsets: PendingOffsets? = null
@@ -384,13 +385,14 @@ class NativeIslandsController(
                     }
                 }
                 val registration = NativeIslandsRegistry.entry(component.type)
+                val surfaceCutouts = parsedCutouts[component.id].orEmpty()
                 if (
                     component.active &&
                     registration?.requiresUnobscuredSurface == true &&
                     (
                         component.plane != NIHostPlane.OVERLAY ||
-                            parsedExclusions[component.id].orEmpty().isNotEmpty() ||
-                            parsedCutouts[component.id].orEmpty().isNotEmpty()
+                            surfaceCutouts.any { it.rect.cornerRadius != 0f } ||
+                            parsedExclusions[component.id].orEmpty().any { it !in surfaceCutouts }
                     )
                 ) {
                     reportError(
@@ -402,6 +404,15 @@ class NativeIslandsController(
                 }
                 if (component.active) {
                     if (!ensureIsland(component.id, component.type)) {
+                        accepted.add(component.copy(rect = null, active = false))
+                        continue
+                    }
+                    if (
+                        registration?.requiresUnobscuredSurface == true &&
+                        surfaceCutouts.isNotEmpty() &&
+                        islands[component.id] !is NativeIslandSurfaceClip
+                    ) {
+                        reportError(component.id, "unsupported_surface: protected native surface cannot be clipped")
                         accepted.add(component.copy(rect = null, active = false))
                         continue
                     }
@@ -445,6 +456,7 @@ class NativeIslandsController(
         offsets: JSONArray,
         settled: Boolean,
         layoutSeq: Long = -1L,
+        documentOffsetY: Float? = null,
         failure: (code: String, message: String) -> Unit = { _, _ -> },
         complete: () -> Unit = {},
     ) {
@@ -477,12 +489,12 @@ class NativeIslandsController(
             if (target == null) {
                 // No container yet, so nothing can be installed. Hold the sample
                 // rather than acknowledge a position that was never applied.
-                holdOffsets(layoutSeq, sequence, parsedOffsets, settled)
+                holdOffsets(layoutSeq, sequence, parsedOffsets, settled, documentOffsetY)
                 complete()
                 return@post
             }
             NITrace.offsets(sequence, layoutSeq) {
-                when (val result = target.applyScrollOffsets(sequence, parsedOffsets, settled, layoutSeq)) {
+                when (val result = target.applyScrollOffsets(sequence, parsedOffsets, settled, layoutSeq, documentOffsetY)) {
                     NIScrollOffsetResult.Applied -> {
                         NITrace.offsetOutcome(sequence, "applied")
                         complete()
@@ -495,7 +507,7 @@ class NativeIslandsController(
 
                     NIScrollOffsetResult.Future -> {
                         NITrace.offsetOutcome(sequence, "held")
-                        holdOffsets(layoutSeq, sequence, parsedOffsets, settled)
+                        holdOffsets(layoutSeq, sequence, parsedOffsets, settled, documentOffsetY)
                         complete()
                     }
 
@@ -513,6 +525,7 @@ class NativeIslandsController(
         sequence: Long,
         offsets: List<NIScrollOffset>,
         settled: Boolean,
+        documentOffsetY: Float?,
     ) {
         if (layoutSeq < 0L) return
         val held = pendingOffsets
@@ -521,7 +534,7 @@ class NativeIslandsController(
         ) {
             return
         }
-        pendingOffsets = PendingOffsets(layoutSeq, sequence, offsets, settled)
+        pendingOffsets = PendingOffsets(layoutSeq, sequence, offsets, settled, documentOffsetY)
     }
 
     /**
@@ -544,7 +557,7 @@ class NativeIslandsController(
         pendingOffsets = null
         if (held.layoutSeq < installed) return
         NITrace.heldDrained(held.sequence, installed)
-        val result = target.applyScrollOffsets(held.sequence, held.offsets, held.settled, held.layoutSeq)
+        val result = target.applyScrollOffsets(held.sequence, held.offsets, held.settled, held.layoutSeq, held.documentOffsetY)
         if (result is NIScrollOffsetResult.Invalid) reportScrollError(held.offsets, result.message)
     }
 
@@ -832,6 +845,7 @@ class NativeIslandsController(
             id,
             component.view,
             registration?.accessibility ?: NativeIslandAccessibility.WEB,
+            if (registration?.requiresUnobscuredSurface == true) component as? NativeIslandSurfaceClip else null,
         )
         if (hostResumed) component.onResume() else component.onPause()
         return deliverPending(id, component)
