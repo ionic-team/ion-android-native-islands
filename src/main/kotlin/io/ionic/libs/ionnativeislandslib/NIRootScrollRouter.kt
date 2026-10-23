@@ -78,24 +78,11 @@ internal class NIRootScrollRouter {
 
     fun pageOffset(): Float = documentOffset
 
-    /**
-     * Whether any routed owners are registered. Owners appear before the gesture
-     * that activates the carrier, so this is a topology question, not "is the
-     * carrier running". With no owners the router's document range is never set,
-     * so its clamped document offset must not be used as the document position.
-     */
     fun hasRoutedOwners(): Boolean = owners.isNotEmpty()
 
-    fun ownerAt(x: Float, y: Float): String? =
+    fun ownerAt(contains: (NIScrollContainer) -> Boolean): String? =
         owners.values
-            .filter { container ->
-                val rect = translate(container.rect, container.scrollPath)
-                val top = rect.y - documentOffset
-                x >= rect.x &&
-                    x < rect.x + rect.width &&
-                    y >= top &&
-                    y < top + rect.height
-            }
+            .filter(contains)
             .maxByOrNull { it.scrollPath.size }
             ?.id
 

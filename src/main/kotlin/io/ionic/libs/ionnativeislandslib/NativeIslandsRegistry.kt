@@ -32,7 +32,7 @@ object NativeIslandsRegistry {
         requiresUnobscuredSurface: Boolean,
         factory: (Context, Activity) -> NativeIsland,
     ) {
-        require(componentName.matches(Regex("^[A-Za-z_][A-Za-z0-9._:-]{0,63}$"))) {
+        require(NIBridgeSecurity.isValidIdentifier(componentName)) {
             "componentName must be a valid native component identifier"
         }
         factories.register(

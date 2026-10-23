@@ -1,18 +1,17 @@
 package io.ionic.libs.ionnativeislandslib
 
-internal data class NIPendingCommand<T>(val method: String, val payload: T)
+internal data class NIPendingCommand<T>(val method: String, val payload: T, val instance: Int? = null)
+
+internal enum class NICreation {
+    CREATE,
+    UPDATE,
+    RECREATE,
+}
 
 internal enum class NITypeRegistration {
     REGISTERED,
     MATCHED,
     TYPE_MISMATCH,
-    CAPACITY_EXCEEDED,
-}
-
-internal enum class NIBufferResult {
-    BUFFERED,
-    PENDING_ID_LIMIT_EXCEEDED,
-    PENDING_COMMAND_LIMIT_EXCEEDED,
 }
 
 internal class NIIslandLifecycleState<T> {
@@ -20,11 +19,7 @@ internal class NIIslandLifecycleState<T> {
     private val pending = LinkedHashMap<String, MutableList<NIPendingCommand<T>>>()
     private val errored = LinkedHashSet<String>()
 
-    companion object {
-        const val MAX_TRACKED_TYPES = 256
-        const val MAX_PENDING_IDS = 64
-        const val MAX_PENDING_PER_ID = 32
-    }
+    private val instances = HashMap<String, Int>()
 
     fun type(id: String): String? = types[id]
 
@@ -37,9 +32,6 @@ internal class NIIslandLifecycleState<T> {
                 NITypeRegistration.TYPE_MISMATCH
             }
         }
-        if (types.size >= MAX_TRACKED_TYPES) {
-            return NITypeRegistration.CAPACITY_EXCEEDED
-        }
         types[id] = type
         return NITypeRegistration.REGISTERED
     }
@@ -48,25 +40,28 @@ internal class NIIslandLifecycleState<T> {
         types.remove(id)
         pending.remove(id)
         errored.remove(id)
+        instances.remove(id)
     }
 
     fun retain(ids: Set<String>) {
         types.keys.retainAll(ids)
         pending.keys.retainAll(ids)
         errored.retainAll(ids)
+        instances.keys.retainAll(ids)
     }
 
-    fun buffer(id: String, method: String, payload: T): NIBufferResult {
-        val queue = pending[id]
-        if (queue == null && pending.size >= MAX_PENDING_IDS) {
-            return NIBufferResult.PENDING_ID_LIMIT_EXCEEDED
+    fun create(id: String, instance: Int): NICreation =
+        when (instances.put(id, instance)) {
+            null -> NICreation.CREATE
+            instance -> NICreation.UPDATE
+            else -> NICreation.RECREATE
         }
-        if (queue != null && queue.size >= MAX_PENDING_PER_ID) {
-            return NIBufferResult.PENDING_COMMAND_LIMIT_EXCEEDED
-        }
-        (queue ?: mutableListOf<NIPendingCommand<T>>().also { pending[id] = it })
-            .add(NIPendingCommand(method, payload))
-        return NIBufferResult.BUFFERED
+
+    fun instance(id: String): Int? = instances[id]
+
+    fun buffer(id: String, method: String, payload: T, instance: Int? = null) {
+        pending.getOrPut(id) { mutableListOf() }
+            .add(NIPendingCommand(method, payload, instance))
     }
 
     fun drain(id: String): List<NIPendingCommand<T>> =
@@ -74,6 +69,7 @@ internal class NIIslandLifecycleState<T> {
 
     fun markErrored(id: String): Boolean {
         pending.remove(id)
+        instances.remove(id)
         return errored.add(id)
     }
 
@@ -83,6 +79,7 @@ internal class NIIslandLifecycleState<T> {
         types.clear()
         pending.clear()
         errored.clear()
+        instances.clear()
     }
 
     fun clear() = reset()

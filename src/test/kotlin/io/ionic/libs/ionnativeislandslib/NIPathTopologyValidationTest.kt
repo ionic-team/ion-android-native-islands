@@ -23,6 +23,76 @@ class NIPathTopologyValidationTest {
     }
 
     @Test
+    fun `opacity is optional and must lie between zero and one`() {
+        fun error(opacity: Any) = controller.validateLayout(
+            components = JSONArray().put(component().put("opacity", opacity)),
+            order = JSONArray().put("map"),
+            exclusions = JSONObject(),
+            cutouts = JSONObject(),
+            scrollContainers = containers(),
+        )
+
+        assertNull(error(0.5))
+        assertNull(error(0))
+        assertEquals("component 'map' has an invalid opacity", error(1.5))
+        assertEquals("component 'map' has an invalid opacity", error("0.5"))
+    }
+
+    @Test
+    fun `a tint is a region with a css color`() {
+        fun error(color: Any) = controller.validateLayout(
+            components = JSONArray().put(component()),
+            order = JSONArray().put("map"),
+            exclusions = JSONObject(),
+            cutouts = JSONObject(),
+            scrollContainers = containers(),
+            tints = JSONObject().put(
+                "map",
+                JSONArray().put(
+                    JSONObject()
+                        .put("rect", JSONObject().put("x", 0).put("y", 0).put("w", 10).put("h", 10))
+                        .put("coordinateSpace", "document")
+                        .put("scrollPath", JSONArray())
+                        .put("color", color),
+                ),
+            ),
+        )
+
+        assertNull(error(JSONArray(listOf(20, 16, 12, 0.22))))
+        assertEquals("tint 0 for 'map' has an invalid color", error(JSONArray(listOf(20, 16, 12, 1.5))))
+        assertEquals("tint 0 for 'map' has an invalid color", error(JSONArray(listOf(20, 16, 12))))
+        assertEquals("tint 0 for 'map' has an invalid color", error(JSONArray(listOf(256, 16, 12, 0.2))))
+    }
+
+    @Test
+    fun `tint gradients reject invalid stops before they reach the shader`() {
+        fun error(stops: Any) = controller.validateLayout(
+            components = JSONArray().put(component()),
+            order = JSONArray().put("map"),
+            exclusions = JSONObject(),
+            cutouts = JSONObject(),
+            scrollContainers = containers(),
+            tints = JSONObject().put("map", JSONArray().put(
+                JSONObject()
+                    .put("rect", JSONObject().put("x", 0).put("y", 0).put("w", 10).put("h", 10))
+                    .put("coordinateSpace", "document")
+                    .put("scrollPath", JSONArray())
+                    .put("color", JSONArray(listOf(251, 250, 249, 1)))
+                    .put("alphaStops", stops),
+            )),
+        )
+
+        assertNull(error(JSONArray("[[0,1],[0.8,1],[1,0]]")))
+        for (stops in listOf(
+            "[]", "[[0,1]]", "[[0,1],[0.9,0],[0.8,0],[1,0]]",
+            "[[0,1],[1,2]]", "[[0,1],[1,\"0\"]]", "[[0.1,1],[1,0]]",
+            "[[0,1],[0.9,0]]", "[[0,1,2],[1,0]]",
+            "[[0,1],[0.1,1],[0.2,1],[0.3,1],[0.4,1],[0.5,1],[0.6,1],[0.7,1],[1,0]]",
+        )) assertEquals("tint 0 for 'map' has invalid alphaStops", error(JSONArray(stops)))
+        assertEquals("tint 0 for 'map' has invalid alphaStops", error("bad"))
+    }
+
+    @Test
     fun `component path must follow the declared topology`() {
         val component = component().put(
             "scrollPath",
@@ -130,10 +200,6 @@ class NIPathTopologyValidationTest {
 
     @Test
     fun `a viewport region may carry a scroll path it actually depends on`() {
-        // Origin and inner-scroll ancestry are independent: a pane pinned to
-        // the viewport still scrolls what is inside it. The path is accepted on
-        // the same terms as any other, so it must be a real topology and a
-        // motion dependency of its owner.
         val cutouts = JSONObject().put(
             "map",
             JSONArray().put(region("viewport", JSONArray().put("outer"))),
@@ -197,10 +263,6 @@ class NIPathTopologyValidationTest {
 
     @Test
     fun `the planner's fixed-pane layout survives production validation`() {
-        // The exact payload the web planner emits for an island inside a pane
-        // pinned to the viewport, captured from it rather than described here.
-        // An earlier rule rejected this combination outright, so the producer
-        // could not reach native at all; only reading both sides found it.
         val payload = JSONObject(
             requireNotNull(javaClass.classLoader.getResourceAsStream("fixed-pane-layout.json"))
                 .bufferedReader()
@@ -289,5 +351,5 @@ class NIPathTopologyValidationTest {
             .put("y", y)
             .put("w", width)
             .put("h", height)
-            .put("r", 0.0)
+            .put("r", JSONArray(listOf(0.0, 0.0, 0.0, 0.0)))
 }

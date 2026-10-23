@@ -2,11 +2,6 @@ package io.ionic.libs.ionnativeislandslib
 
 import kotlin.math.abs
 
-/**
- * A ScrollView's interception rule: a drag past touch slop along an axis that
- * can scroll belongs to the scroller, unless the island claimed it first with
- * `requestDisallowInterceptTouchEvent`.
- */
 internal object NITouchHandoff {
     fun shouldHandOff(
         dx: Float,

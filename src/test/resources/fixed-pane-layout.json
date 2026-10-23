@@ -1,5 +1,4 @@
 {
-  "protocolVersion": 7,
   "components": [
     {
       "id": "island",
@@ -17,7 +16,12 @@
         "y": 150,
         "w": 300,
         "h": 20,
-        "r": 0
+        "r": [
+          0,
+          0,
+          0,
+          0
+        ]
       },
       "interactive": false,
       "active": true
@@ -32,7 +36,12 @@
         "y": 100,
         "w": 1000,
         "h": 200,
-        "r": 0
+        "r": [
+          0,
+          0,
+          0,
+          0
+        ]
       },
       "scrollPath": [],
       "coordinateSpace": "viewport",

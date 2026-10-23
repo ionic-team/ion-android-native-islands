@@ -63,53 +63,36 @@ class NIIslandLifecycleStateTest {
     }
 
     @Test
-    fun `tracked component types have an explicit bound`() {
+    fun `a create for the instance native keeps updates it and another instance recreates it`() {
         val state = NIIslandLifecycleState<String>()
-        repeat(NIIslandLifecycleState.MAX_TRACKED_TYPES) { index ->
-            assertEquals(
-                NITypeRegistration.REGISTERED,
-                state.registerType("island-$index", "acme.map"),
-            )
-        }
-        assertEquals(
-            NITypeRegistration.CAPACITY_EXCEEDED,
-            state.registerType("overflow", "acme.map"),
-        )
-        assertEquals(null, state.type("overflow"))
+        assertEquals(NICreation.CREATE, state.create("one", 1))
+        assertEquals(NICreation.UPDATE, state.create("one", 1))
+        assertEquals(1, state.instance("one"))
+        assertEquals(NICreation.RECREATE, state.create("one", 2))
+        assertEquals(2, state.instance("one"))
     }
 
     @Test
-    fun `pending component id overflow is reported without retaining the command`() {
+    fun `an instance is forgotten with the view`() {
         val state = NIIslandLifecycleState<String>()
-        repeat(NIIslandLifecycleState.MAX_PENDING_IDS) { index ->
-            assertEquals(
-                NIBufferResult.BUFFERED,
-                state.buffer("island-$index", "create", "payload"),
-            )
-        }
-        assertEquals(
-            NIBufferResult.PENDING_ID_LIMIT_EXCEEDED,
-            state.buffer("overflow", "create", "payload"),
-        )
-        assertEquals(emptyList<NIPendingCommand<String>>(), state.drain("overflow"))
+        state.registerType("dropped", "acme.map")
+        state.registerType("kept", "acme.map")
+        state.create("dropped", 1)
+        state.create("kept", 1)
+        state.retain(setOf("kept"))
+        assertEquals(null, state.instance("dropped"))
+        assertEquals(NICreation.CREATE, state.create("dropped", 1))
+        state.markErrored("kept")
+        assertEquals(null, state.instance("kept"))
+        state.create("kept", 3)
+        state.reset()
+        assertEquals(null, state.instance("kept"))
     }
 
     @Test
-    fun `pending command overflow is reported and preserves the bounded queue`() {
+    fun `a buffered create keeps its instance`() {
         val state = NIIslandLifecycleState<String>()
-        repeat(NIIslandLifecycleState.MAX_PENDING_PER_ID) { index ->
-            assertEquals(
-                NIBufferResult.BUFFERED,
-                state.buffer("one", "update", "payload-$index"),
-            )
-        }
-        assertEquals(
-            NIBufferResult.PENDING_COMMAND_LIMIT_EXCEEDED,
-            state.buffer("one", "update", "overflow"),
-        )
-        assertEquals(
-            NIIslandLifecycleState.MAX_PENDING_PER_ID,
-            state.drain("one").size,
-        )
+        state.buffer("one", "create", "first", instance = 4)
+        assertEquals(listOf(NIPendingCommand("create", "first", 4)), state.drain("one"))
     }
 }
