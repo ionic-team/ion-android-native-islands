@@ -24,6 +24,10 @@ internal class NIGestureRouteState<T> {
         return Route(targetForEvent, consume)
     }
 
+    fun handOff(target: T) {
+        current = target
+    }
+
     fun detach(target: T): Boolean {
         if (current !== target) return false
         current = null

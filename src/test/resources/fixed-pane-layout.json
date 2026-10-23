@@ -1,0 +1,64 @@
+{
+  "components": [
+    {
+      "id": "island",
+      "type": "fixture.witness",
+      "plane": "overlay",
+      "coordinateSpace": "viewport",
+      "scrollPath": [
+        "scroll-1"
+      ],
+      "motionDependencies": [
+        "scroll-1"
+      ],
+      "rect": {
+        "x": 0,
+        "y": 150,
+        "w": 300,
+        "h": 20,
+        "r": [
+          0,
+          0,
+          0,
+          0
+        ]
+      },
+      "interactive": false,
+      "active": true
+    }
+  ],
+  "documentRange": 0,
+  "scrollContainers": [
+    {
+      "id": "scroll-1",
+      "rect": {
+        "x": 0,
+        "y": 100,
+        "w": 1000,
+        "h": 200,
+        "r": [
+          0,
+          0,
+          0,
+          0
+        ]
+      },
+      "scrollPath": [],
+      "coordinateSpace": "viewport",
+      "viewportFixed": false,
+      "contentWidth": 1000,
+      "contentHeight": 800,
+      "offsetX": 0,
+      "offsetY": 0
+    }
+  ],
+  "order": [
+    "island"
+  ],
+  "cutouts": {
+    "island": []
+  },
+  "exclusions": {
+    "island": []
+  }
+}

@@ -5,6 +5,18 @@ import org.junit.Test
 
 class NIRootScrollRouterTest {
     @Test
+    fun `transparent rounded corner cannot own a drag`() {
+        val router = NIRootScrollRouter()
+        router.replaceTopology(
+            listOf(container("pane", 0f, IslandRect(0f, 0f, 100f, 100f, NICornerRadii(40f)))),
+            0f,
+        )
+
+        assertEquals(null, router.ownerAt(1f, 1f))
+        assertEquals("pane", router.ownerAt(50f, 50f))
+    }
+
+    @Test
     fun `root deltas move only the selected owner`() {
         val router = NIRootScrollRouter()
         router.replaceTopology(listOf(container("pane-a", 80f), container("pane-b", 240f)), 5_000f)
@@ -116,8 +128,8 @@ class NIRootScrollRouterTest {
         val router = NIRootScrollRouter()
         router.replaceTopology(
             listOf(
-                container("outer", 0f, IslandRect(10f, 20f, 300f, 400f, 0f)),
-                container("inner", 0f, IslandRect(30f, 200f, 260f, 180f, 0f), listOf("outer")),
+                container("outer", 0f, IslandRect(10f, 20f, 300f, 400f, NICornerRadii(0f))),
+                container("inner", 0f, IslandRect(30f, 200f, 260f, 180f, NICornerRadii(0f)), listOf("outer")),
             ),
             0f,
         )
@@ -131,8 +143,8 @@ class NIRootScrollRouterTest {
         val router = NIRootScrollRouter()
         router.replaceTopology(
             listOf(
-                container("outer", 150f, IslandRect(10f, 20f, 300f, 400f, 0f)),
-                container("inner", 0f, IslandRect(30f, 200f, 260f, 180f, 0f), listOf("outer")),
+                container("outer", 150f, IslandRect(10f, 20f, 300f, 400f, NICornerRadii(0f))),
+                container("inner", 0f, IslandRect(30f, 200f, 260f, 180f, NICornerRadii(0f)), listOf("outer")),
             ),
             0f,
         )
@@ -147,7 +159,7 @@ class NIRootScrollRouterTest {
         router.replaceTopology(listOf(container("outer", 40f), container("inner", 60f)), 0f)
 
         val translated = router.translate(
-            IslandRect(20f, 900f, 100f, 60f, 0f),
+            IslandRect(20f, 900f, 100f, 60f, NICornerRadii(0f)),
             listOf("outer", "inner"),
         )
 
@@ -241,7 +253,7 @@ class NIRootScrollRouterTest {
         router.advance(5_000_000f)
 
         router.replaceTopology(
-            listOf(container("pane", 580f, IslandRect(0f, 0f, 500f, 700f, 0f))),
+            listOf(container("pane", 580f, IslandRect(0f, 0f, 500f, 700f, NICornerRadii(0f)))),
             5_000_000f,
         )
 
@@ -268,7 +280,7 @@ class NIRootScrollRouterTest {
 
         router.replaceTopology(listOf(container("pane", 220f)), 5_000_000f)
         router.replaceTopology(
-            listOf(container("pane", 220f, IslandRect(0f, 0f, 500f, 700f, 0f))),
+            listOf(container("pane", 220f, IslandRect(0f, 0f, 500f, 700f, NICornerRadii(0f)))),
             5_000_000f,
         )
         router.advance(4_999_980f)
@@ -288,10 +300,17 @@ class NIRootScrollRouterTest {
         assertEquals(130f, router.offset("pane"))
     }
 
+    private fun NIRootScrollRouter.ownerAt(x: Float, y: Float): String? = ownerAt { container ->
+        NIContainerGeometry.scrollportRect(
+            container.copy(rect = translate(container.rect, container.scrollPath)),
+            1f, 0f, pageOffset(),
+        ).contains(x, y)
+    }
+
     private fun container(
         id: String,
         offset: Float,
-        rect: IslandRect = IslandRect(0f, 0f, 300f, 400f, 0f),
+        rect: IslandRect = IslandRect(0f, 0f, 300f, 400f, NICornerRadii(0f)),
         path: List<String> = emptyList(),
     ) = NIScrollContainer(
         id = id,

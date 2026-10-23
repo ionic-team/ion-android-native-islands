@@ -49,4 +49,14 @@ class NIGestureRouteStateTest {
         assertEquals(true, state.route(NIGestureRouteState.Action.UP).consume)
         assertEquals(false, state.route(NIGestureRouteState.Action.MOVE).consume)
     }
+
+    @Test fun handOffMovesTheRestOfTheGestureToTheNewOwner() {
+        val state = NIGestureRouteState<String>()
+        state.route(NIGestureRouteState.Action.DOWN, "button")
+
+        state.handOff("web")
+        assertEquals("web", state.route(NIGestureRouteState.Action.MOVE).target)
+        assertEquals("web", state.route(NIGestureRouteState.Action.UP).target)
+        assertNull(state.current)
+    }
 }

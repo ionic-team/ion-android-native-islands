@@ -12,7 +12,6 @@ class NIBridgeSecurityTest {
     @Test
     fun `registered command is accepted`() {
         security.validateCommand(
-            7,
             "map-1",
             "acme.map",
             "update",
@@ -24,7 +23,6 @@ class NIBridgeSecurityTest {
     fun `unknown command is rejected`() {
         val error = expectError {
             security.validateCommand(
-                7,
                 "map-1",
                 "acme.map",
                 "capture",
@@ -38,7 +36,6 @@ class NIBridgeSecurityTest {
     fun `non JSON command value is rejected`() {
         val error = expectError {
             security.validateCommand(
-                7,
                 "map-1",
                 "acme.map",
                 "update",
@@ -49,57 +46,8 @@ class NIBridgeSecurityTest {
     }
 
     @Test
-    fun `other protocol version is rejected`() {
-        assertEquals(
-            "unsupported_version",
-            expectError { security.validateVersion(1) }.code,
-        )
-    }
-
-    @Test
-    fun `operation size is bounded`() {
-        val payload = JSONObject()
-            .put("protocolVersion", 7)
-            .put("value", "x".repeat(64))
-        assertEquals(
-            "payload_too_large",
-            expectError {
-                security.validateOperation("applyLayout", payload, maxBytes = 32)
-            }.code,
-        )
-    }
-
-    @Test
-    fun `operation protocol version rejects boolean coercion`() {
-        val payload = JSONObject().put("protocolVersion", true)
-        val error = expectError {
-            security.validateOperation("reset", payload)
-        }
-        assertEquals("unsupported_version", error.code)
-        assertEquals("bridge protocol is invalid; native expects 7", error.message)
-    }
-
-    @Test
-    fun `operation protocol version rejects string coercion`() {
-        val payload = JSONObject().put("protocolVersion", "1")
-        assertEquals(
-            "unsupported_version",
-            expectError { security.validateOperation("reset", payload) }.code,
-        )
-    }
-
-    @Test
-    fun `operation protocol version accepts exact numeric seven`() {
-        security.validateOperation(
-            "reset",
-            JSONObject().put("protocolVersion", 7.0),
-        )
-    }
-
-    @Test
     fun `operation rejects non JSON values before serialization can coerce them`() {
         val payload = JSONObject()
-            .put("protocolVersion", 7)
             .put("value", Any())
         val error = expectError {
             security.validateOperation("reset", payload)
@@ -109,35 +57,8 @@ class NIBridgeSecurityTest {
     }
 
     @Test
-    fun `frozen operation byte bound accepts exact limit and rejects next byte`() {
-        val empty = JSONObject()
-            .put("protocolVersion", 7)
-            .put("value", "")
-        val emptyBytes = empty.toString().toByteArray(Charsets.UTF_8).size
-        val exact = JSONObject()
-            .put("protocolVersion", 7)
-            .put("value", "x".repeat(NIBridgeContract.MAX_REQUEST_BYTES - emptyBytes))
-        assertEquals(
-            NIBridgeContract.MAX_REQUEST_BYTES,
-            exact.toString().toByteArray(Charsets.UTF_8).size,
-        )
-        security.validateOperation("reset", exact)
-
-        val tooLarge = JSONObject(exact.toString())
-            .put(
-                "value",
-                "x".repeat(NIBridgeContract.MAX_REQUEST_BYTES - emptyBytes + 1),
-            )
-        assertEquals(
-            "payload_too_large",
-            expectError { security.validateOperation("reset", tooLarge) }.code,
-        )
-    }
-
-    @Test
     fun `layout envelope requires exact top level collection types`() {
         val valid = JSONObject()
-            .put("protocolVersion", 7)
             .put("components", org.json.JSONArray())
             .put("order", org.json.JSONArray())
             .put("exclusions", JSONObject())
@@ -166,33 +87,11 @@ class NIBridgeSecurityTest {
             "applyLayout scrollContainers must be an array",
             scrollError?.message,
         )
-
     }
 
     @Test
-    fun `layout envelope has a separate bounded size budget`() {
+    fun `scroll offsets require finite unique coordinates and a safe sequence`() {
         val valid = JSONObject()
-            .put("protocolVersion", 7)
-            .put("components", org.json.JSONArray())
-            .put("order", org.json.JSONArray())
-            .put("exclusions", JSONObject())
-            .put("cutouts", JSONObject())
-            .put("scrollContainers", org.json.JSONArray())
-            .put("documentRange", 0)
-            .put("padding", "x".repeat(NIBridgeContract.MAX_REQUEST_BYTES))
-        assertNull(NativeIslandsBridgeValidator.validateLayoutOperation(valid))
-
-        valid.put("padding", "x".repeat(NIBridgeContract.MAX_LAYOUT_BYTES))
-        assertEquals(
-            "payload_too_large",
-            NativeIslandsBridgeValidator.validateLayoutOperation(valid)?.code,
-        )
-    }
-
-    @Test
-    fun `scroll offsets require bounded unique coordinates and a safe sequence`() {
-        val valid = JSONObject()
-            .put("protocolVersion", 7)
             .put("sequence", 4)
             .put(
                 "offsets",
@@ -208,39 +107,6 @@ class NIBridgeSecurityTest {
             .put("settled", false)
         assertNull(
             NativeIslandsBridgeValidator.validateScrollOffsetsOperation(valid),
-        )
-
-        val exactCoordinateBound = JSONObject(valid.toString()).put(
-            "offsets",
-            org.json.JSONArray().put(
-                JSONObject()
-                    .put("id", "screen")
-                    .put("x", NIBridgeContract.MAX_COORDINATE_MAGNITUDE_CSS_PX)
-                    .put("y", -NIBridgeContract.MAX_COORDINATE_MAGNITUDE_CSS_PX),
-            ),
-        )
-        assertNull(
-            NativeIslandsBridgeValidator
-                .validateScrollOffsetsOperation(exactCoordinateBound),
-        )
-
-        val beyondCoordinateBound = JSONObject(valid.toString()).put(
-            "offsets",
-            org.json.JSONArray().put(
-                JSONObject()
-                    .put("id", "screen")
-                    .put(
-                        "x",
-                        NIBridgeContract.MAX_COORDINATE_MAGNITUDE_CSS_PX + 1.0,
-                    )
-                    .put("y", 0),
-            ),
-        )
-        assertEquals(
-            "scroll offset 0 has invalid coordinates",
-            NativeIslandsBridgeValidator
-                .validateScrollOffsetsOperation(beyondCoordinateBound)
-                ?.message,
         )
 
         val duplicate = JSONObject(valid.toString()).put(
@@ -276,7 +142,6 @@ class NIBridgeSecurityTest {
     @Test
     fun `command envelope requires exact string and object types`() {
         val invalid = JSONObject()
-            .put("protocolVersion", 7)
             .put("island", true)
             .put("islandType", "acme.map")
             .put("method", "update")
@@ -289,7 +154,6 @@ class NIBridgeSecurityTest {
     @Test
     fun `command params may be omitted but explicit null is not an object`() {
         val omitted = JSONObject()
-            .put("protocolVersion", 7)
             .put("island", "map-1")
             .put("islandType", "acme.map")
             .put("method", "update")
@@ -300,6 +164,24 @@ class NIBridgeSecurityTest {
         val error = NativeIslandsBridgeValidator.validateCommandOperation(explicitNull)
         assertEquals("invalid_request", error?.code)
         assertEquals("command params must be an object", error?.message)
+    }
+
+    @Test
+    fun `a create names the instance native keeps its view for`() {
+        val create = JSONObject()
+            .put("island", "map-1")
+            .put("islandType", "acme.map")
+            .put("method", "create")
+        assertEquals(
+            "command create must carry a positive integer instance",
+            NativeIslandsBridgeValidator.validateCommandOperation(create)?.message,
+        )
+        assertEquals(
+            "command create must carry a positive integer instance",
+            NativeIslandsBridgeValidator.validateCommandOperation(JSONObject(create.toString()).put("instance", 0))?.message,
+        )
+        assertNull(NativeIslandsBridgeValidator.validateCommandOperation(create.put("instance", 2)))
+        assertEquals(2, NativeIslandsBridgeValidator.commandInstance(create))
     }
 
     private fun expectError(block: () -> Unit): NIBridgeSecurityError =

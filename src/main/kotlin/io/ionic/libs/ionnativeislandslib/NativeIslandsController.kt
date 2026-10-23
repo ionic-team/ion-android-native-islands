@@ -2,12 +2,15 @@ package io.ionic.libs.ionnativeislandslib
 
 import android.app.Activity
 import android.content.Context
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.view.Choreographer
 import android.view.View
 import android.view.ViewGroup
 import android.webkit.WebView
 import android.widget.FrameLayout
+import androidx.annotation.MainThread
 import org.json.JSONArray
 import org.json.JSONObject
 import java.lang.ref.WeakReference
@@ -29,22 +32,55 @@ private fun nativeIslandJsonValue(value: Any?): Any = when (value) {
 class NativeIslandsController(
     private val events: (event: String, payload: JSONObject) -> Unit,
 ) {
-    private val mainHandler = Handler(Looper.getMainLooper())
+    private val mainHandler =
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) Handler.createAsync(Looper.getMainLooper())
+        else Handler(Looper.getMainLooper())
     private val security = NIBridgeSecurity()
     private val islands = HashMap<String, NativeIsland>()
-    private val initializedIslands = HashSet<String>()
     private val lifecycle = NIIslandLifecycleState<Map<String, Any?>>()
     private var container: NativeIslandsContainer? = null
+    private val pageClock = NIPageClock()
+    private val lastScrollSamples = HashMap<String, NIScrollSample>()
+    private val scrollVelocities = HashMap<String, NIScrollVelocity>()
+    private var scrollLeadFramePosted = false
+    private val scrollLeadFrame = Choreographer.FrameCallback { frameTimeNanos ->
+        scrollLeadFramePosted = false
+        if (disposed) {
+            scrollVelocities.clear()
+            return@FrameCallback
+        }
+        val stepped = stepScrollOffsets(frameTimeNanos, scrollVelocities)
+        if (stepped.isNotEmpty()) {
+            container?.stepScrollOffsets(stepped)
+        }
+        scheduleScrollLeadFrame()
+    }
+
+    var lastLayoutAppliedAt: Double? = null
+        private set
     private var webViewRef = WeakReference<WebView>(null)
     private var activityRef = WeakReference<Activity>(null)
     private var hostResumed = false
+    @Volatile private var disposed = false
+
+    private class PendingOffsets(
+        val layoutSeq: Long,
+        val sequence: Long,
+        val offsets: List<NIScrollOffset>,
+        val settled: Boolean,
+        val documentOffsetY: Float?,
+    )
+
+    private var pendingOffsets: PendingOffsets? = null
 
     fun bind(webView: WebView?, activity: Activity?) {
+        if (disposed) return
         if (webView != null) webViewRef = WeakReference(webView)
         if (activity != null) activityRef = WeakReference(activity)
     }
 
     fun ensureContainer() {
+        if (disposed) return
         if (Looper.myLooper() != Looper.getMainLooper()) {
             mainHandler.post(::ensureContainer)
             return
@@ -58,13 +94,14 @@ class NativeIslandsController(
         parent.removeView(webView)
         newContainer.addView(
             webView,
-            FrameLayout.LayoutParams(
+            layoutParams as? FrameLayout.LayoutParams ?: FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.MATCH_PARENT,
             ),
         )
         parent.addView(newContainer, index, layoutParams)
         newContainer.attach(webView)
+        newContainer.pageClock = pageClock
         newContainer.onIslandVisibility = { id, visible ->
             islands[id]?.setViewportVisible(visible)
         }
@@ -80,9 +117,16 @@ class NativeIslandsController(
         cutouts: JSONObject,
         scrollContainers: JSONArray,
         documentRange: Float = 0f,
+        motions: JSONArray? = null,
+        tints: JSONObject? = null,
     ): String? {
-        if (components.length() > 256) return "too many components"
-        if (order.length() > 256) return "too many paint-order entries"
+        val (motionIds, motionError) = NIMotionPayload.validate(motions)
+        if (motionError != null) return motionError
+        for (index in 0 until scrollContainers.length()) {
+            val container = scrollContainers.optJSONObject(index) ?: continue
+            NIMotionPayload.pathError(container.opt("motionPath"), motionIds, "scroll container $index")
+                ?.let { return it }
+        }
         if (!documentRange.isFinite() || documentRange < 0f) return "invalid document range"
         val scrollContainerPaths = validateScrollContainers(scrollContainers)
             .let { result ->
@@ -122,6 +166,13 @@ class NativeIslandsController(
             if (coordinateSpace != "document" && coordinateSpace != "viewport") {
                 return "component '$id' has an invalid coordinateSpace"
             }
+            if (component.has("opacity")) {
+                val opacity = (component.opt("opacity") as? Number)?.toDouble()
+                if (opacity == null || !opacity.isFinite() || opacity < 0.0 || opacity > 1.0) {
+                    return "component '$id' has an invalid opacity"
+                }
+            }
+            NIMotionPayload.pathError(component.opt("motionPath"), motionIds, "component '$id'")?.let { return it }
             val scrollPath = validatePath(component.opt("scrollPath"), "component '$id' scrollPath")
                 .let { result ->
                     if (result.error != null) return result.error
@@ -129,14 +180,10 @@ class NativeIslandsController(
                 }
             validateTopologyPath(scrollPath, scrollContainerPaths, "component '$id' scrollPath")
                 ?.let { return it }
-            if (coordinateSpace == "viewport" && scrollPath.isNotEmpty()) {
-                return "component '$id' viewport coordinateSpace requires an empty scrollPath"
-            }
             val motionDependencies =
                 validatePath(
                     component.opt("motionDependencies"),
                     "component '$id' motionDependencies",
-                    MAX_MOTION_DEPENDENCIES,
                 ).let { result ->
                     if (result.error != null) return result.error
                     result.ids
@@ -180,6 +227,7 @@ class NativeIslandsController(
             ids,
             scrollContainerPaths,
             componentMotionDependencies,
+            motionIds,
         )?.let { return it }
         validateRegions(
             "cutout",
@@ -187,7 +235,18 @@ class NativeIslandsController(
             ids,
             scrollContainerPaths,
             componentMotionDependencies,
+            motionIds,
         )?.let { return it }
+        if (tints != null) {
+            validateRegions(
+                "tint",
+                tints,
+                ids,
+                scrollContainerPaths,
+                componentMotionDependencies,
+                motionIds,
+            )?.let { return it }
+        }
         return null
     }
 
@@ -197,17 +256,14 @@ class NativeIslandsController(
         componentIds: Set<String>,
         scrollContainerPaths: Map<String, List<String>>,
         componentMotionDependencies: Map<String, Set<String>>,
+        motionIds: Set<String>,
     ): String? {
-        var ownerCount = 0
         val keys = values.keys()
         while (keys.hasNext()) {
-            ownerCount += 1
-            if (ownerCount > 256) return "too many $name owners"
             val id = keys.next()
             if (id !in componentIds) return "${name}s reference unknown component '$id'"
             val regions =
                 values.optJSONArray(id) ?: return "${name}s for '$id' must be an array"
-            if (regions.length() > 256) return "too many ${name}s for '$id'"
             for (index in 0 until regions.length()) {
                 val region =
                     regions.optJSONObject(index)
@@ -237,11 +293,23 @@ class NativeIslandsController(
                     scrollContainerPaths,
                     "$name $index for '$id' scrollPath",
                 )?.let { return it }
-                if (coordinateSpace == "viewport" && scrollPath.isNotEmpty()) {
-                    return "$name $index for '$id' viewport coordinateSpace requires an empty scrollPath"
-                }
                 if (!componentMotionDependencies[id].orEmpty().containsAll(scrollPath)) {
                     return "component '$id' motionDependencies must include its $name scrollPath"
+                }
+                NIMotionPayload.pathError(region.opt("motionPath"), motionIds, "$name $index for '$id'")
+                    ?.let { return it }
+                if (name == "tint" && colorFrom(region.opt("color")) == null) {
+                    return "$name $index for '$id' has an invalid color"
+                }
+                if (name == "tint" && region.has("alphaStops") && alphaStopsFrom(region.opt("alphaStops")) == null) {
+                    return "$name $index for '$id' has invalid alphaStops"
+                }
+                if (region.has("sticky")) {
+                    NIGeometryValidation.stickyError(
+                        region.opt("sticky"),
+                        scrollPath,
+                        coordinateSpace,
+                    )?.let { return "$name $index for '$id' $it" }
                 }
             }
         }
@@ -255,9 +323,18 @@ class NativeIslandsController(
         cutouts: JSONObject,
         scrollContainers: JSONArray,
         documentRange: Float = 0f,
+        layoutSeq: Long = -1L,
+        offsetSeq: Long = -1L,
+        canvasColor: String? = null,
+        motions: JSONArray? = null,
+        sentAt: Double? = null,
+        tints: JSONObject? = null,
         failure: (code: String, message: String) -> Unit = { _, _ -> },
+        immediate: Boolean = false,
         complete: () -> Unit = {},
     ) {
+        if (sentAt != null) pageClock.sample(sentAt, System.nanoTime())
+        val parsedMotions = NIMotionPayload.parse(motions)
         val parsedComponents = ArrayList<IslandComponent>()
         for (index in 0 until components.length()) {
             val value = components.getJSONObject(index)
@@ -268,6 +345,8 @@ class NativeIslandsController(
                     rect = rectFrom(value.optJSONObject("rect")),
                     interactive = value.optBoolean("interactive"),
                     active = value.optBoolean("active"),
+                    opacity = value.optDouble("opacity", 1.0).toFloat(),
+                    motionPath = NIMotionPayload.path(value.opt("motionPath")),
                     scrollPath = stringList(value.getJSONArray("scrollPath")),
                     motionDependencies =
                         stringList(value.getJSONArray("motionDependencies")).toSet(),
@@ -290,6 +369,7 @@ class NativeIslandsController(
         for (index in 0 until order.length()) parsedOrder.add(order.getString(index))
         val parsedExclusions = parseRegions(exclusions)
         val parsedCutouts = parseRegions(cutouts)
+        val parsedTints = tints?.let(::parseRegions).orEmpty()
         val parsedScrollContainers = ArrayList<NIScrollContainer>()
         for (index in 0 until scrollContainers.length()) {
             val value = scrollContainers.getJSONObject(index)
@@ -303,12 +383,35 @@ class NativeIslandsController(
                     offsetY = value.getDouble("offsetY").toFloat(),
                     scrollPath = stringList(value.getJSONArray("scrollPath")),
                     viewportFixed = value.optBoolean("viewportFixed", false),
+                    motionPath = NIMotionPayload.path(value.opt("motionPath")),
+                    coordinateSpace =
+                        if (value.optString("coordinateSpace") == "viewport") {
+                            NICoordinateSpace.VIEWPORT
+                        } else {
+                            NICoordinateSpace.DOCUMENT
+                        },
                 ),
             )
         }
 
-        mainHandler.post {
+        val applyOnMain = apply@{
+            lastLayoutAppliedAt = null
+            if (disposed) {
+                failure("internal_error", "Native Islands controller is disposed.")
+                return@apply
+            }
             ensureContainer()
+            if (!adoptSessionFormat(layoutSeq >= 0L)) {
+                failure(
+                    "invalid_request",
+                    "layout generation format does not match the rest of this session",
+                )
+                return@apply
+            }
+            if (container?.acceptsLayout(layoutSeq) == false) {
+                complete()
+                return@apply
+            }
             if (
                 parsedComponents.any { it.active && it.rect != null } &&
                 !hasUsableContainer()
@@ -317,7 +420,7 @@ class NativeIslandsController(
                     "internal_error",
                     "Native Islands could not install its native host because the WebView is not attached.",
                 )
-                return@post
+                return@apply
             }
             lifecycle.retain(parsedComponents.mapTo(HashSet()) { it.id })
             val accepted = ArrayList<IslandComponent>()
@@ -333,27 +436,20 @@ class NativeIslandsController(
                         )
                         continue
                     }
-                    NITypeRegistration.CAPACITY_EXCEEDED -> {
-                        reportError(
-                            component.id,
-                            "invalid_request: too many tracked component types",
-                        )
-                        continue
-                    }
                 }
                 val registration = NativeIslandsRegistry.entry(component.type)
+                val surfaceCutouts = parsedCutouts[component.id].orEmpty()
                 if (
                     component.active &&
                     registration?.requiresUnobscuredSurface == true &&
                     (
                         component.plane != NIHostPlane.OVERLAY ||
-                            parsedExclusions[component.id].orEmpty().isNotEmpty() ||
-                            parsedCutouts[component.id].orEmpty().isNotEmpty()
+                            parsedExclusions[component.id].orEmpty().any { it !in surfaceCutouts }
                     )
                 ) {
                     reportError(
                         component.id,
-                        "unsupported_surface: protected native surface must remain unobscured",
+                        "unsupported_surface: protected native surface is below the WebView or shown where it cannot take touches",
                     )
                     accepted.add(component.copy(rect = null, active = false))
                     continue
@@ -376,20 +472,64 @@ class NativeIslandsController(
                 container?.removeIsland(id)
                 island.onDestroy()
                 iterator.remove()
-                initializedIslands.remove(id)
                 lifecycle.removeType(id)
             }
             lifecycle.retain(liveIds)
+            val ledScrollContainers = parsedScrollContainers.map { sc ->
+                val prev = lastScrollSamples[sc.id]
+                if (prev != null && !prev.settled && prev.x == sc.offsetX && prev.y == sc.offsetY) {
+                    sc.copy(offsetX = prev.ledX, offsetY = prev.ledY)
+                } else {
+                    if (pendingOffsets == null) {
+                        scrollVelocities.remove(sc.id)
+                        lastScrollSamples[sc.id] = NIScrollSample(
+                            ms = sentAt ?: prev?.ms ?: 0.0,
+                            x = sc.offsetX,
+                            y = sc.offsetY,
+                            settled = true,
+                        )
+                    }
+                    sc
+                }
+            }
+            if (pendingOffsets == null) {
+                val activeScrollIds = parsedScrollContainers.mapTo(HashSet()) { it.id }
+                scrollVelocities.keys.retainAll(activeScrollIds)
+                if (scrollVelocities.isEmpty()) clearScrollLead()
+            }
             container?.applyLedger(
                 accepted,
                 parsedOrder,
                 parsedExclusions,
                 parsedCutouts,
-                parsedScrollContainers,
+                ledScrollContainers,
                 documentRange,
+                layoutSeq,
+                offsetSeq,
+                canvasColor?.let(android.graphics.Color::parseColor),
+                parsedMotions,
+                parsedTints,
             )
             container?.setCompositingActive(accepted.any { it.active })
+            NITrace.layoutInstalled(layoutSeq)
+            container?.let(::drainPendingOffsets)
+            lastLayoutAppliedAt = pageClock.pageTime(System.nanoTime())
             complete()
+        }
+        if (immediate) applyOnMain() else mainHandler.post(applyOnMain)
+    }
+
+    private fun scheduleScrollLeadFrame() {
+        if (scrollLeadFramePosted || scrollVelocities.isEmpty() || disposed) return
+        scrollLeadFramePosted = true
+        Choreographer.getInstance().postFrameCallback(scrollLeadFrame)
+    }
+
+    private fun clearScrollLead() {
+        scrollVelocities.clear()
+        if (scrollLeadFramePosted) {
+            Choreographer.getInstance().removeFrameCallback(scrollLeadFrame)
+            scrollLeadFramePosted = false
         }
     }
 
@@ -397,36 +537,340 @@ class NativeIslandsController(
         sequence: Long,
         offsets: JSONArray,
         settled: Boolean,
+        layoutSeq: Long = -1L,
+        documentOffsetY: Float? = null,
+        sentAt: Double? = null,
         failure: (code: String, message: String) -> Unit = { _, _ -> },
         complete: () -> Unit = {},
     ) {
-        val parsedOffsets = ArrayList<NIScrollOffset>()
-        for (index in 0 until offsets.length()) {
-            val value = offsets.getJSONObject(index)
-            parsedOffsets.add(
-                NIScrollOffset(
-                    id = value.getString("id"),
-                    x = value.getDouble("x").toFloat(),
-                    y = value.getDouble("y").toFloat(),
+        if (sentAt != null) pageClock.sample(sentAt, System.nanoTime())
+        val parsedOffsets = parseOffsets(offsets)
+        NITrace.offsetQueued(sequence, layoutSeq)
+        mainHandler.post {
+            applyOffsetsOnMain(sequence, parsedOffsets, settled, layoutSeq, documentOffsetY, failure, complete)
+        }
+    }
+
+    @MainThread
+    fun receiveScrollOffsets(message: String) {
+        val directReply = currentDirectReply.get()
+        if (directReply != null) {
+            currentDirectReply.remove()
+            receiveDirect(message, directReply)
+            return
+        }
+        if (disposed) return
+        val receivedAt = System.nanoTime()
+        val envelope = try {
+            JSONObject(message)
+        } catch (_: org.json.JSONException) {
+            reportScrollRejected("scroll offsets must be a JSON object")
+            return
+        }
+        NativeIslandsBridgeValidator.validateScrollOffsetsOperation(envelope)?.let { error ->
+            reportScrollRejected(error.message)
+            return
+        }
+        val layoutSeq = NativeIslandsBridgeValidator.readGenerations(envelope, "layoutSeq")?.get(0)
+        if (layoutSeq == null) {
+            reportScrollRejected("layoutSeq must be a non-negative integer")
+            return
+        }
+        val sequence = (envelope.opt("sequence") as Number).toLong()
+        (envelope.opt("sentAt") as? Number)?.let { pageClock.sample(it.toDouble(), receivedAt) }
+        NITrace.offsetQueued(sequence, layoutSeq)
+        val settled = envelope.optBoolean("settled", false)
+        val refreshRate = container?.display?.refreshRate?.takeIf { it > 1f } ?: 60f
+        applyOffsetsOnMain(
+            sequence,
+            leadScrollOffsets(
+                parseOffsets(envelope.getJSONArray("offsets")),
+                (envelope.opt("sentAt") as? Number)?.toDouble(),
+                settled,
+                1000.0 / refreshRate,
+                lastScrollSamples,
+                scrollVelocities,
+            ),
+            settled,
+            layoutSeq,
+            (envelope.opt("documentOffsetY") as? Number)?.toFloat(),
+            failure = { _, reason -> reportScrollRejected(reason) },
+        )
+        scheduleScrollLeadFrame()
+    }
+
+    @MainThread
+    fun receiveDirect(
+        message: String,
+        reply: (String) -> Unit,
+    ) {
+        val outer = try {
+            JSONObject(message)
+        } catch (_: org.json.JSONException) {
+            reply(directError(null, "invalid_request", "operation payload must be a JSON object"))
+            return
+        }
+        val id = (outer.opt("id") as? Number)?.toLong()
+        if (disposed) {
+            reply(directError(id, "internal_error", "Native Islands controller is disposed."))
+            return
+        }
+        val operation = outer.opt("operation") as? String
+        val envelope = outer.optJSONObject("payload")
+        if (operation == null || envelope == null) {
+            reply(directError(id, "invalid_request", "operation payload must be an object"))
+            return
+        }
+        when (operation) {
+            "applyLayout" -> receiveDirectLayout(id, envelope, reply)
+            "command" -> receiveDirectCommand(id, envelope, reply)
+            else -> reply(directError(id, "invalid_request", "unknown operation"))
+        }
+    }
+
+    private fun receiveDirectLayout(
+        id: Long?,
+        envelope: JSONObject,
+        reply: (String) -> Unit,
+    ) {
+        NativeIslandsBridgeValidator.validateLayoutOperation(envelope)?.let { error ->
+            reply(directError(id, error.code, error.message))
+            return
+        }
+        val components = envelope.opt("components") as JSONArray
+        val order = envelope.opt("order") as JSONArray
+        val exclusions = envelope.opt("exclusions") as JSONObject
+        val cutouts = envelope.opt("cutouts") as JSONObject
+        val scrollContainers = envelope.opt("scrollContainers") as JSONArray
+        val documentRange = envelope.optDouble("documentRange", 0.0).toFloat()
+        val generations = NativeIslandsBridgeValidator.readGenerations(envelope, "layoutSeq", "offsetSeq")
+        if (generations == null) {
+            reply(
+                directError(
+                    id,
+                    "invalid_request",
+                    "layout generations must be non-negative integers sent together",
+                ),
+            )
+            return
+        }
+        val (layoutSeq, offsetSeq) = generations
+        validateLayout(
+            components,
+            order,
+            exclusions,
+            cutouts,
+            scrollContainers,
+            documentRange,
+            envelope.optJSONArray("motions"),
+            tints = envelope.optJSONObject("tints"),
+        )?.let { reason ->
+            reply(directError(id, "invalid_request", reason))
+            return
+        }
+        applyLayout(
+            components,
+            order,
+            exclusions,
+            cutouts,
+            scrollContainers,
+            documentRange,
+            layoutSeq,
+            offsetSeq,
+            envelope.optString("canvasColor").takeIf(String::isNotEmpty),
+            envelope.optJSONArray("motions"),
+            (envelope.opt("sentAt") as? Number)?.toDouble(),
+            tints = envelope.optJSONObject("tints"),
+            failure = { code, reason -> reply(directError(id, code, reason)) },
+            immediate = true,
+        ) {
+            reply(
+                directResult(
+                    id,
+                    NativeIslandsCapabilities.layoutAcknowledgement(lastLayoutAppliedAt),
                 ),
             )
         }
-        mainHandler.post {
-            when (
-                val result = container?.applyScrollOffsets(
-                    sequence,
-                    parsedOffsets,
-                    settled,
-                )
-            ) {
-                null,
-                NIScrollOffsetResult.Applied,
-                NIScrollOffsetResult.Stale,
-                -> complete()
-                is NIScrollOffsetResult.Invalid ->
-                    failure("invalid_request", result.message)
+    }
+
+    private fun receiveDirectCommand(
+        id: Long?,
+        envelope: JSONObject,
+        reply: (String) -> Unit,
+    ) {
+        NativeIslandsBridgeValidator.validateCommandOperation(envelope)?.let { error ->
+            reply(directError(id, error.code, error.message))
+            return
+        }
+        val island = envelope.opt("island") as String
+        val component = envelope.opt("islandType") as String
+        val method = envelope.opt("method") as String
+        val params = envelope.opt("params") as? JSONObject ?: JSONObject()
+        dispatchCommand(
+            island,
+            component,
+            method,
+            jsonToMap(params),
+            NativeIslandsBridgeValidator.commandInstance(envelope),
+            immediate = true,
+        ) { result ->
+            val code = result.optString("code")
+            if (code.isNotEmpty()) {
+                reply(directError(id, code, result.optString("error", code)))
+            } else {
+                reply(directResult(id, JSONObject()))
             }
         }
+    }
+
+    private fun parseOffsets(offsets: JSONArray): List<NIScrollOffset> =
+        List(offsets.length()) { index ->
+            val value = offsets.getJSONObject(index)
+            NIScrollOffset(
+                id = value.getString("id"),
+                x = value.getDouble("x").toFloat(),
+                y = value.getDouble("y").toFloat(),
+            )
+        }
+
+    private fun applyOffsetsOnMain(
+        sequence: Long,
+        parsedOffsets: List<NIScrollOffset>,
+        settled: Boolean,
+        layoutSeq: Long,
+        documentOffsetY: Float?,
+        failure: (code: String, message: String) -> Unit,
+        complete: () -> Unit = {},
+    ) {
+        NITrace.offsetDequeued(sequence, layoutSeq)
+        if (disposed) {
+            failure("internal_error", "Native Islands controller is disposed.")
+            return
+        }
+        val target = container
+        if (!adoptSessionFormat(layoutSeq >= 0L)) {
+            failure(
+                "invalid_request",
+                "scroll offsets must use the same generation format as this session",
+            )
+            return
+        }
+        if (target == null) {
+            holdOffsets(layoutSeq, sequence, parsedOffsets, settled, documentOffsetY)
+            complete()
+            return
+        }
+        NITrace.offsets(sequence, layoutSeq) {
+            when (val result = target.applyScrollOffsets(sequence, parsedOffsets, settled, layoutSeq, documentOffsetY)) {
+                NIScrollOffsetResult.Applied -> {
+                    NITrace.offsetOutcome(sequence, "applied")
+                    complete()
+                }
+
+                NIScrollOffsetResult.Stale -> {
+                    NITrace.offsetOutcome(sequence, "stale")
+                    complete()
+                }
+
+                NIScrollOffsetResult.Future -> {
+                    NITrace.offsetOutcome(sequence, "held")
+                    holdOffsets(layoutSeq, sequence, parsedOffsets, settled, documentOffsetY)
+                    complete()
+                }
+
+                is NIScrollOffsetResult.Invalid -> {
+                    NITrace.offsetOutcome(sequence, "refused")
+                    failure("invalid_request", result.message)
+                }
+            }
+        }
+    }
+
+    private fun holdOffsets(
+        layoutSeq: Long,
+        sequence: Long,
+        offsets: List<NIScrollOffset>,
+        settled: Boolean,
+        documentOffsetY: Float?,
+    ) {
+        if (layoutSeq < 0L) return
+        val held = pendingOffsets
+        if (held != null && (held.layoutSeq > layoutSeq ||
+                (held.layoutSeq == layoutSeq && held.sequence >= sequence))
+        ) {
+            return
+        }
+        pendingOffsets = PendingOffsets(layoutSeq, sequence, offsets, settled, documentOffsetY)
+    }
+
+    private fun drainPendingOffsets(target: NativeIslandsContainer) {
+        val held = pendingOffsets ?: return
+        val installed = target.installedLayoutSeq
+        if (installed < 0L) {
+            if (!sessionIsVersioned) {
+                pendingOffsets = null
+                reportScrollError(held.offsets, "scroll offsets were captured for a generation this session never uses")
+            }
+            return
+        }
+        if (held.layoutSeq > installed) return
+        pendingOffsets = null
+        if (held.layoutSeq < installed) return
+        NITrace.heldDrained(held.sequence, installed)
+        val result = target.applyScrollOffsets(held.sequence, held.offsets, held.settled, held.layoutSeq, held.documentOffsetY)
+        if (result is NIScrollOffsetResult.Invalid) reportScrollError(held.offsets, result.message)
+    }
+
+    private var sessionVersioned: Boolean? = null
+
+    private fun adoptSessionFormat(versioned: Boolean): Boolean {
+        val current = sessionVersioned ?: run {
+            sessionVersioned = versioned
+            return true
+        }
+        return current == versioned
+    }
+
+    private val sessionIsVersioned: Boolean
+        get() = sessionVersioned == true
+
+    private fun reportScrollRejected(reason: String) {
+        events("scrollRejected", JSONObject().put("reason", reason))
+    }
+
+    private fun reportScrollError(offsets: List<NIScrollOffset>, reason: String) {
+        events(
+            "scrollError",
+            JSONObject()
+                .put("containers", JSONArray(offsets.map(NIScrollOffset::id)))
+                .put("reason", reason),
+        )
+    }
+
+    private fun colorFrom(value: Any?): NIColor? {
+        val channels = value as? JSONArray ?: return null
+        if (channels.length() != 4) return null
+        val numbers = (0 until 4).map { (channels.opt(it) as? Number)?.toDouble() ?: return null }
+        if (numbers.any { !it.isFinite() }) return null
+        if (numbers.take(3).any { it < 0 || it > 255 || it % 1.0 != 0.0 } || numbers[3] < 0 || numbers[3] > 1) return null
+        return NIColor(numbers[0].toInt(), numbers[1].toInt(), numbers[2].toInt(), numbers[3])
+    }
+
+    private fun alphaStopsFrom(value: Any?): List<Pair<Float, Double>>? {
+        val values = value as? JSONArray ?: return null
+        if (values.length() !in 2..8) return null
+        var previous = 0.0
+        val stops = (0 until values.length()).map { index ->
+            val stop = values.optJSONArray(index) ?: return null
+            if (stop.length() != 2) return null
+            val offset = (stop.opt(0) as? Number)?.toDouble() ?: return null
+            val alpha = (stop.opt(1) as? Number)?.toDouble() ?: return null
+            if (!offset.isFinite() || !alpha.isFinite() || offset !in previous..1.0 || alpha !in 0.0..1.0) return null
+            if (index == 0 && offset != 0.0 || index == values.length() - 1 && offset != 1.0) return null
+            previous = offset
+            offset.toFloat() to alpha
+        }
+        return stops
     }
 
     private fun parseRegions(values: JSONObject): Map<String, List<NIRegion>> {
@@ -449,6 +893,22 @@ class NativeIslandsController(
                             } else {
                                 NICoordinateSpace.DOCUMENT
                             },
+                        motionPath = NIMotionPayload.path(value.opt("motionPath")),
+                        color = colorFrom(value.opt("color")),
+                        alphaStops = alphaStopsFrom(value.opt("alphaStops")),
+                        sticky = value.optJSONObject("sticky")?.let { sticky ->
+                            fun inset(name: String) =
+                                sticky.takeIf { it.has(name) }?.getDouble(name)?.toFloat()
+                            NISticky(
+                                scroller = sticky.optString("scroller").takeIf(String::isNotEmpty),
+                                natural = rectFrom(sticky.getJSONObject("natural")) ?: return@let null,
+                                bounds = rectFrom(sticky.getJSONObject("bounds")) ?: return@let null,
+                                top = inset("top"),
+                                right = inset("right"),
+                                bottom = inset("bottom"),
+                                left = inset("left"),
+                            )
+                        },
                     ),
                 )
             }
@@ -457,29 +917,43 @@ class NativeIslandsController(
         return parsed
     }
 
-    fun reset() {
+    fun reset(complete: () -> Unit = {}) {
         mainHandler.post {
+            if (disposed) {
+                complete()
+                return@post
+            }
             // Preserve pointer ownership through reset: cancel the live native
             // target before destroying it, then swallow the orphaned stream until
             // the original gesture ends.
             container?.removeAllIslands()
             islands.values.forEach(NativeIsland::onDestroy)
             islands.clear()
-            initializedIslands.clear()
             lifecycle.reset()
+            pendingOffsets = null
+            lastScrollSamples.clear()
+            clearScrollLead()
+            sessionVersioned = null
+            pageClock.clear()
             container?.setCompositingActive(false)
+            complete()
         }
     }
 
     fun dispatchCommand(
-        version: Int,
         island: String,
         requestedType: String,
         method: String,
         params: Map<String, Any?>,
+        instance: Int?,
+        immediate: Boolean = false,
         complete: (JSONObject) -> Unit,
     ) {
-        mainHandler.post {
+        val dispatchOnMain = dispatch@{
+            if (disposed) {
+                complete(error("internal_error", "Native Islands controller is disposed."))
+                return@dispatch
+            }
             val registeredType = lifecycle.type(island)
             if (registeredType != null && registeredType != requestedType) {
                 complete(
@@ -488,11 +962,10 @@ class NativeIslandsController(
                         "component type does not match its registered layout type",
                     ),
                 )
-                return@post
+                return@dispatch
             }
             try {
                 security.validateCommand(
-                    version,
                     island,
                     requestedType,
                     method,
@@ -500,13 +973,12 @@ class NativeIslandsController(
                 )
             } catch (exception: NIBridgeSecurityError) {
                 complete(error(exception.code, exception.message))
-                return@post
+                return@dispatch
             } catch (_: Exception) {
                 complete(error("internal_error", "command validation failed"))
-                return@post
+                return@dispatch
             }
-            val typeRegistration = lifecycle.registerType(island, requestedType)
-            when (typeRegistration) {
+            when (lifecycle.registerType(island, requestedType)) {
                 NITypeRegistration.REGISTERED,
                 NITypeRegistration.MATCHED,
                 -> Unit
@@ -517,17 +989,13 @@ class NativeIslandsController(
                             "component type does not match its registered layout type",
                         ),
                     )
-                    return@post
-                }
-                NITypeRegistration.CAPACITY_EXCEEDED -> {
-                    complete(error("invalid_request", "too many tracked component types"))
-                    return@post
+                    return@dispatch
                 }
             }
             val target = islands[island]
             if (target != null) {
                 try {
-                    deliver(island, target, method, params)
+                    deliver(island, target, method, params, instance)
                 } catch (throwable: Throwable) {
                     failIsland(island, target, throwable)
                     complete(
@@ -536,33 +1004,21 @@ class NativeIslandsController(
                             throwable.message ?: "native command handler failed",
                         ),
                     )
-                    return@post
+                    return@dispatch
                 }
             } else if (lifecycle.isErrored(island)) {
                 complete(error("handler_failed", "native component failed to mount"))
-                return@post
+                return@dispatch
             } else {
-                val bufferResult = lifecycle.buffer(island, method, params)
-                if (bufferResult != NIBufferResult.BUFFERED) {
-                    if (typeRegistration == NITypeRegistration.REGISTERED) {
-                        lifecycle.removeType(island)
-                    }
-                    val message = when (bufferResult) {
-                        NIBufferResult.PENDING_ID_LIMIT_EXCEEDED ->
-                            "too many components have pending commands"
-                        NIBufferResult.PENDING_COMMAND_LIMIT_EXCEEDED ->
-                            "too many pending commands for component"
-                        NIBufferResult.BUFFERED -> error("unreachable")
-                    }
-                    complete(error("invalid_request", message))
-                    return@post
-                }
+                lifecycle.buffer(island, method, params, instance)
             }
             complete(JSONObject().put("value", JSONObject.NULL))
         }
+        if (immediate) dispatchOnMain() else mainHandler.post(dispatchOnMain)
     }
 
     fun onHostResume() {
+        if (disposed) return
         if (Looper.myLooper() != Looper.getMainLooper()) {
             mainHandler.post(::onHostResume)
             return
@@ -572,6 +1028,7 @@ class NativeIslandsController(
     }
 
     fun onHostPause() {
+        if (disposed) return
         if (Looper.myLooper() != Looper.getMainLooper()) {
             mainHandler.post(::onHostPause)
             return
@@ -585,13 +1042,18 @@ class NativeIslandsController(
             mainHandler.post(::dispose)
             return
         }
+        if (disposed) return
+        disposed = true
         // The container must synthesize ACTION_CANCEL before component teardown.
         // Terminal disposal may clear the orphan latch immediately afterward.
         container?.removeAllIslands()
         islands.values.forEach(NativeIsland::onDestroy)
         islands.clear()
-        initializedIslands.clear()
         lifecycle.clear()
+        pendingOffsets = null
+        lastScrollSamples.clear()
+        clearScrollLead()
+        sessionVersioned = null
         container?.let { current ->
             val parent = current.parent as? ViewGroup
             val webView = webViewRef.get()
@@ -617,9 +1079,15 @@ class NativeIslandsController(
         type: String,
     ): Boolean {
         if (lifecycle.isErrored(id)) return false
-        islands[id]?.let { existing ->
-            return deliverPending(id, existing)
-        }
+        if ((islands[id] ?: constructIsland(id, type)) == null) return false
+        return deliverPending(id)
+    }
+
+    private fun constructIsland(
+        id: String,
+        type: String,
+        replacing: Boolean = false,
+    ): NativeIsland? {
         val registration = NativeIslandsRegistry.entry(type)
         val webView = webViewRef.get()
         val activity = activityRef.get()
@@ -633,30 +1101,42 @@ class NativeIslandsController(
             is NIFactoryConstruction.Created -> construction.value
             NIFactoryConstruction.Missing -> {
                 reportError(id, "unknown_type:$type")
-                return false
+                return null
             }
             is NIFactoryConstruction.Failed -> {
                 reportError(
                     id,
                     "handler_failed: factory_failed:$type:${construction.errorType}",
                 )
-                return false
+                return null
             }
         }
         islands[id] = component
         if (component is NativeIslandEventEmitting) {
             component.eventSink = { event, payload ->
-                events(event, nativeIslandEventPayload(id, payload))
+                val data = nativeIslandEventPayload(id, payload)
+                val emit = Runnable {
+                    if (islands[id] !== component) return@Runnable
+                    lifecycle.instance(id)?.let { data.put("instance", it) }
+                    events(event, data)
+                }
+                if (Looper.myLooper() == Looper.getMainLooper()) emit.run() else mainHandler.post(emit)
             }
         }
         ensureContainer()
-        container?.registerIsland(
-            id,
-            component.view,
-            registration?.accessibility ?: NativeIslandAccessibility.WEB,
-        )
+        val surface = if (registration?.requiresUnobscuredSurface == true) component as? NativeIslandSurfaceClip else null
+        if (replacing) {
+            container?.replaceIslandView(id, component.view, surface)
+        } else {
+            container?.registerIsland(
+                id,
+                component.view,
+                registration?.accessibility ?: NativeIslandAccessibility.WEB,
+                surface,
+            )
+        }
         if (hostResumed) component.onResume() else component.onPause()
-        return deliverPending(id, component)
+        return component
     }
 
     private fun hasUsableContainer(): Boolean {
@@ -666,13 +1146,13 @@ class NativeIslandsController(
 
     private fun deliverPending(
         id: String,
-        island: NativeIsland,
     ): Boolean {
         for (command in lifecycle.drain(id)) {
+            val target = islands[id] ?: return false
             try {
-                deliver(id, island, command.method, command.payload)
+                deliver(id, target, command.method, command.payload, command.instance)
             } catch (throwable: Throwable) {
-                failIsland(id, island, throwable)
+                failIsland(id, target, throwable)
                 return false
             }
         }
@@ -684,7 +1164,6 @@ class NativeIslandsController(
         island: NativeIsland,
         throwable: Throwable,
     ) {
-        initializedIslands.remove(id)
         NIFailedIslandRemoval.remove(
             islands,
             id,
@@ -706,14 +1185,21 @@ class NativeIslandsController(
         island: NativeIsland,
         method: String,
         properties: Map<String, Any?>,
+        instance: Int?,
     ) {
         when (method) {
-            "create" -> {
-                if (id in initializedIslands) {
-                    island.update(properties)
-                } else {
-                    island.create(properties)
-                    initializedIslands.add(id)
+            "create" -> when (lifecycle.create(id, instance!!)) {
+                NICreation.CREATE -> island.create(properties)
+                NICreation.UPDATE -> island.update(properties)
+                NICreation.RECREATE -> {
+                    if (island is NativeIslandEventEmitting) island.eventSink = null
+                    val replacement = constructIsland(id, lifecycle.type(id)!!, replacing = true)
+                    if (replacement == null) {
+                        container?.removeIsland(id)
+                        islands.remove(id)
+                    }
+                    island.onDestroy()
+                    replacement?.create(properties)
                 }
             }
             "update" -> island.update(properties)
@@ -736,8 +1222,7 @@ class NativeIslandsController(
         JSONObject().put("code", code).put("error", message)
 
     private fun validIdentifier(value: String): Boolean =
-        value.toByteArray(Charsets.UTF_8).size in 1..NIBridgeSecurity.MAX_IDENTIFIER_BYTES &&
-            value.matches(Regex("^[A-Za-z_][A-Za-z0-9._:-]*$"))
+        NIBridgeSecurity.isValidIdentifier(value)
 
     private data class ScrollContainerValidation(
         val paths: Map<String, List<String>> = emptyMap(),
@@ -745,9 +1230,6 @@ class NativeIslandsController(
     )
 
     private fun validateScrollContainers(values: JSONArray): ScrollContainerValidation {
-        if (values.length() > 256) {
-            return ScrollContainerValidation(error = "too many scroll containers")
-        }
         val paths = LinkedHashMap<String, List<String>>()
         for (index in 0 until values.length()) {
             val value = values.optJSONObject(index)
@@ -779,6 +1261,17 @@ class NativeIslandsController(
                     result.ids
                 }
             paths[id] = scrollPath
+            if (value.has("coordinateSpace")) {
+                val space = value.opt("coordinateSpace") as? String
+                    ?: return ScrollContainerValidation(
+                        error = "scroll container '$id' coordinateSpace must be a string",
+                    )
+                if (space != "document" && space != "viewport") {
+                    return ScrollContainerValidation(
+                        error = "scroll container '$id' has an invalid coordinateSpace",
+                    )
+                }
+            }
             val rect = value.optJSONObject("rect")
                 ?: return ScrollContainerValidation(
                     error = "scroll container '$id' rect must be an object",
@@ -845,13 +1338,9 @@ class NativeIslandsController(
     private fun validatePath(
         value: Any?,
         label: String,
-        maxEntries: Int = MAX_SCROLL_PATH_DEPTH,
     ): PathValidation {
         val array = value as? JSONArray
             ?: return PathValidation(error = "$label must be an array")
-        if (array.length() > maxEntries) {
-            return PathValidation(error = "$label has too many entries")
-        }
         val ids = ArrayList<String>(array.length())
         val seen = HashSet<String>()
         for (index in 0 until array.length()) {
@@ -889,9 +1378,49 @@ class NativeIslandsController(
     private fun strictNumber(value: Any?): Double? =
         (value as? Number)?.toDouble()?.takeIf(Double::isFinite)
 
-    private companion object {
-        const val MAX_SCROLL_PATH_DEPTH = 16
-        const val MAX_MOTION_DEPENDENCIES = 256
+    private fun jsonToMap(value: JSONObject): Map<String, Any?> {
+        val result = HashMap<String, Any?>()
+        val keys = value.keys()
+        while (keys.hasNext()) {
+            val key = keys.next()
+            result[key] = normalizeJsonValue(value.opt(key))
+        }
+        return result
+    }
+
+    private fun normalizeJsonValue(value: Any?): Any? = when (value) {
+        null, JSONObject.NULL -> null
+        is JSONObject -> jsonToMap(value)
+        is JSONArray -> List(value.length()) { index -> normalizeJsonValue(value.opt(index)) }
+        else -> value
+    }
+
+    private fun directResult(id: Long?, result: JSONObject): String =
+        JSONObject().apply {
+            if (id != null) put("id", id)
+            put("result", result)
+        }.toString()
+
+    private fun directError(id: Long?, code: String, message: String): String =
+        JSONObject().apply {
+            if (id != null) put("id", id)
+            put("error", JSONObject().put("code", code).put("message", message))
+        }.toString()
+
+    internal companion object {
+        private val currentDirectReply = ThreadLocal<(String) -> Unit>()
+
+        internal inline fun withDirectReply(
+            noinline reply: (String) -> Unit,
+            block: () -> Unit,
+        ) {
+            currentDirectReply.set(reply)
+            try {
+                block()
+            } finally {
+                currentDirectReply.remove()
+            }
+        }
     }
 
     private fun rectFrom(value: JSONObject?): IslandRect? {
@@ -901,7 +1430,14 @@ class NativeIslandsController(
             y = value.getDouble("y").toFloat(),
             width = value.getDouble("w").toFloat(),
             height = value.getDouble("h").toFloat(),
-            cornerRadius = value.optDouble("r", 0.0).toFloat(),
+            cornerRadii = value.optJSONArray("r")?.let {
+                NICornerRadii(
+                    it.getDouble(0).toFloat(),
+                    it.getDouble(1).toFloat(),
+                    it.getDouble(2).toFloat(),
+                    it.getDouble(3).toFloat(),
+                )
+            } ?: NICornerRadii.SQUARE,
         )
     }
 }

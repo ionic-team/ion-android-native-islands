@@ -9,6 +9,8 @@ internal data class NIScrollContainer(
     val offsetY: Float,
     val scrollPath: List<String> = emptyList(),
     val viewportFixed: Boolean = false,
+    val coordinateSpace: NICoordinateSpace = NICoordinateSpace.DOCUMENT,
+    val motionPath: List<String> = emptyList(),
 )
 
 internal data class NIScrollOffset(
@@ -19,24 +21,28 @@ internal data class NIScrollOffset(
 
 internal sealed interface NIScrollOffsetResult {
     data object Applied : NIScrollOffsetResult
+
     data object Stale : NIScrollOffsetResult
+
+    data object Future : NIScrollOffsetResult
+
     data class Invalid(val message: String) : NIScrollOffsetResult
 }
 
 internal class NIInnerScrollState {
-    companion object {
-        const val MAX_SEQUENCE = 9_007_199_254_740_991L
-        private const val MAX_OFFSET =
-            NIBridgeContract.MAX_COORDINATE_MAGNITUDE_CSS_PX.toFloat()
-    }
-
     private var containers = emptyMap<String, NIScrollContainer>()
     private var lastSequence = -1L
+    val sequence: Long
+        get() = lastSequence
     var isSettled = true
         private set
 
-    fun replaceTopology(values: List<NIScrollContainer>) {
+    fun replaceTopology(
+        values: List<NIScrollContainer>,
+        baselineSequence: Long = -1L,
+    ) {
         containers = values.associateBy(NIScrollContainer::id)
+        if (baselineSequence >= 0L) lastSequence = baselineSequence
     }
 
     fun clear() {
@@ -47,6 +53,14 @@ internal class NIInnerScrollState {
 
     fun container(id: String?): NIScrollContainer? =
         id?.let(containers::get)
+
+    fun scrollableAt(contains: (NIScrollContainer) -> Boolean): NIScrollContainer? =
+        containers.values
+            .filter {
+                (it.contentWidth - it.rect.width > 0.5f || it.contentHeight - it.rect.height > 0.5f) &&
+                    contains(it)
+            }
+            .maxByOrNull { it.scrollPath.size }
 
     fun scrollports(path: List<String>): List<NIScrollContainer> =
         path.mapNotNull(::scrollport)
@@ -69,14 +83,7 @@ internal class NIInnerScrollState {
                 ?: return NIScrollOffsetResult.Invalid(
                     "scroll offsets reference unknown scroll container '${offset.id}'",
                 )
-            if (
-                !offset.x.isFinite() ||
-                offset.x < -MAX_OFFSET ||
-                offset.x > MAX_OFFSET ||
-                !offset.y.isFinite() ||
-                offset.y < -MAX_OFFSET ||
-                offset.y > MAX_OFFSET
-            ) {
+            if (!offset.x.isFinite() || !offset.y.isFinite()) {
                 return NIScrollOffsetResult.Invalid(
                     "scroll offsets for '${offset.id}' exceed the safe coordinate range",
                 )
@@ -93,6 +100,27 @@ internal class NIInnerScrollState {
         lastSequence = sequence
         isSettled = settled
         return NIScrollOffsetResult.Applied
+    }
+
+    fun step(offsets: List<NIScrollOffset>): Set<String> {
+        if (offsets.isEmpty()) return emptySet()
+        val replacements = HashMap<String, NIScrollContainer>()
+        val changed = HashSet<String>()
+        for (offset in offsets) {
+            val current = containers[offset.id] ?: continue
+            if (!offset.x.isFinite() || !offset.y.isFinite()) continue
+            val maxX = maxOf(current.offsetX, current.contentWidth - current.rect.width, 0f)
+            val maxY = maxOf(current.offsetY, current.contentHeight - current.rect.height, 0f)
+            val x = offset.x.coerceAtMost(maxX)
+            val y = offset.y.coerceAtMost(maxY)
+            if (x == current.offsetX && y == current.offsetY) continue
+            replacements[offset.id] = current.copy(offsetX = x, offsetY = y)
+            changed.add(offset.id)
+        }
+        if (replacements.isNotEmpty()) {
+            containers = containers + replacements
+        }
+        return changed
     }
 
     fun translate(
