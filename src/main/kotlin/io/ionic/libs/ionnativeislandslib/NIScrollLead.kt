@@ -1,177 +1,95 @@
 package io.ionic.libs.ionnativeislandslib
 
-internal class NIScrollSample(
-    val ms: Double,
-    val x: Float,
-    val y: Float,
-    val ledX: Float = x,
-    val ledY: Float = y,
-    val settled: Boolean = false,
-    val prevMs: Double = ms,
-    val prevX: Float = x,
-    val prevY: Float = y,
+/** A scroller offset the page saw at page time `atMs`. */
+internal class NIScrollSeen(val atMs: Double, val x: Float, val y: Float)
+
+/** A scroller's recent offsets, newest last, and its speed over them, in px per ms. */
+internal class NIScrollMotion(
+    val seen: List<NIScrollSeen>,
     val vx: Float = 0f,
     val vy: Float = 0f,
-)
+) {
+    val last: NIScrollSeen get() = seen.last()
+    val moving: Boolean get() = vx != 0f || vy != 0f
+}
 
-internal class NIScrollVelocity(
-    val sampleX: Float,
-    val sampleY: Float,
-    val ledX: Float,
-    val ledY: Float,
-    val vx: Float,
-    val vy: Float,
-    val maxExtraMs: Double,
-    var firstFrameTimeNanos: Long = 0L,
-)
-
-internal fun leadScrollOffsets(
+/**
+ * Records offsets the page saw at `atMs` and returns each carried on to `nowMs` at its scroller's
+ * speed over its recent samples. A settled sample, or one after a long gap, stands still. A
+ * scroller that starts to move takes the speed `finger` drives it at, where it moved that way.
+ */
+internal fun followScrollOffsets(
     offsets: List<NIScrollOffset>,
-    sentAt: Double?,
+    atMs: Double?,
     settled: Boolean,
-    periodMs: Double,
-    previous: MutableMap<String, NIScrollSample>,
-    velocities: MutableMap<String, NIScrollVelocity>? = null,
-): List<NIScrollOffset> = offsets.map { sample ->
-    val before = previous[sample.id]
-    if (
-        !settled &&
-        before != null &&
-        sentAt != null &&
-        sentAt >= before.ms &&
-        (sentAt == before.ms || (periodMs > 0.0 && sentAt - before.ms < periodMs * 0.5)) &&
-        sample.x == before.x &&
-        sample.y == before.y
-    ) {
-        return@map sample.copy(x = before.ledX, y = before.ledY)
+    nowMs: Double?,
+    motions: MutableMap<String, NIScrollMotion>,
+    ends: Map<String, Pair<Float, Float>>,
+    finger: (String) -> Pair<Float, Float>? = { null },
+): List<NIScrollOffset> {
+    if (atMs == null) {
+        offsets.forEach { motions.remove(it.id) }
+        return offsets
     }
-    val rawDt = if (before != null && sentAt != null) sentAt - before.ms else 0.0
-    val rawDx = if (before != null) sample.x - before.x else 0f
-    val rawDy = if (before != null) sample.y - before.y else 0f
-    val startingFromRest =
-        !settled &&
-            before != null &&
-            ((before.settled && rawDt > MAX_LEAD_GAP_MS) || rawDt > MAX_STALL_CONTINUATION_MS) &&
-            periodMs > 0.0 &&
-            (rawDx != 0f || rawDy != 0f) &&
-            kotlin.math.abs(rawDx) <= MAX_INITIAL_STEP_PX &&
-            kotlin.math.abs(rawDy) <= MAX_INITIAL_STEP_PX
-    val continuingAfterStall =
-        !settled &&
-            before != null &&
-            rawDt > MAX_LEAD_GAP_MS &&
-            rawDt <= MAX_STALL_CONTINUATION_MS &&
-            (before.vx != 0f || before.vy != 0f) &&
-            kotlin.math.abs(rawDx) <= MAX_STALL_STEP_PX &&
-            kotlin.math.abs(rawDy) <= MAX_STALL_STEP_PX
-    if (
-        settled ||
-        before == null ||
-        rawDt <= 0.0 ||
-        (rawDt > MAX_LEAD_GAP_MS && !startingFromRest && !continuingAfterStall)
-    ) {
-        if (sentAt != null) {
-            previous[sample.id] = NIScrollSample(
-                ms = sentAt,
-                x = sample.x,
-                y = sample.y,
-                settled = settled,
-                prevMs = before?.ms ?: sentAt,
-                prevX = before?.x ?: sample.x,
-                prevY = before?.y ?: sample.y,
+    for (offset in offsets) {
+        val now = NIScrollSeen(atMs, offset.x, offset.y)
+        val before = motions[offset.id]
+        val gap = before?.let { atMs - it.last.atMs }
+        val starting = before != null && !before.moving && (offset.x != before.last.x || offset.y != before.last.y)
+        val driven = if (starting && !settled) finger(offset.id) else null
+        motions[offset.id] = if (settled || gap == null || gap < 0.0) {
+            NIScrollMotion(listOf(now))
+        } else if (driven != null) {
+            val from = before.last
+            NIScrollMotion(
+                listOf(now),
+                driven.first.takeIf { (offset.x - from.x) * it > 0f } ?: 0f,
+                driven.second.takeIf { (offset.y - from.y) * it > 0f } ?: 0f,
             )
-        }
-        velocities?.remove(sample.id)
-        sample
-    } else {
-        val useTwoSampleWindow =
-            !startingFromRest &&
-                sentAt != null &&
-                rawDt < periodMs * 1.2 &&
-                before.prevMs < before.ms &&
-                sentAt - before.prevMs <= MAX_STALL_CONTINUATION_MS
-        val windowDt = when {
-            startingFromRest -> periodMs * INITIAL_STEP_PERIODS
-            useTwoSampleWindow && sentAt != null -> sentAt - before.prevMs
-            else -> rawDt
-        }
-        val windowDx = if (useTwoSampleWindow) sample.x - before.prevX else rawDx
-        val windowDy = if (useTwoSampleWindow) sample.y - before.prevY else rawDy
-        val effectiveDt = maxOf(windowDt, periodMs / MAX_LEAD_PERIODS)
-        var vx = (windowDx / effectiveDt).toFloat()
-        var vy = (windowDy / effectiveDt).toFloat()
-        if (!startingFromRest && rawDt < periodMs * 0.9) {
-            if (before.vx * vx > 0f) vx = 0.5f * before.vx + 0.5f * vx
-            if (before.vy * vy > 0f) vy = 0.5f * before.vy + 0.5f * vy
-        }
-        val leadMs = periodMs.toFloat()
-        val ledX = (sample.x + vx * leadMs).coerceAtLeast(minOf(sample.x, 0f))
-        val ledY = (sample.y + vy * leadMs).coerceAtLeast(minOf(sample.y, 0f))
-        if (sentAt != null) {
-            previous[sample.id] = NIScrollSample(
-                ms = sentAt,
-                x = sample.x,
-                y = sample.y,
-                ledX = ledX,
-                ledY = ledY,
-                settled = false,
-                prevMs = before.ms,
-                prevX = before.x,
-                prevY = before.y,
-                vx = vx,
-                vy = vy,
-            )
-        }
-        if (velocities != null) {
-            if ((rawDx == 0f && rawDy == 0f) || periodMs <= 0.0) {
-                velocities.remove(sample.id)
+        } else if (gap > MAX_SAMPLE_GAP_MS) {
+            NIScrollMotion(listOf(now))
+        } else {
+            val seen = before.seen.filter { atMs - it.atMs <= VELOCITY_WINDOW_MS && it.atMs < atMs } + now
+            val first = seen.first()
+            val span = atMs - first.atMs
+            if (span <= 0.0) {
+                NIScrollMotion(seen, before.vx, before.vy)
             } else {
-                velocities[sample.id] = NIScrollVelocity(
-                    sampleX = sample.x,
-                    sampleY = sample.y,
-                    ledX = ledX,
-                    ledY = ledY,
-                    vx = vx,
-                    vy = vy,
-                    maxExtraMs = maxOf(windowDt, periodMs * MIN_EXTRA_LEAD_PERIODS).coerceAtMost(MAX_EXTRA_LEAD_MS),
-                )
+                NIScrollMotion(seen, ((now.x - first.x) / span).toFloat(), ((now.y - first.y) / span).toFloat())
             }
         }
-        sample.copy(x = ledX, y = ledY)
     }
+    return if (nowMs == null) offsets else projectScrollOffsets(nowMs, motions, ends, offsets.map { it.id })
 }
 
-internal fun stepScrollOffsets(
-    frameTimeNanos: Long,
-    velocities: MutableMap<String, NIScrollVelocity>,
-): List<NIScrollOffset> {
-    if (velocities.isEmpty()) return emptyList()
-    val stepped = ArrayList<NIScrollOffset>(velocities.size)
-    val iterator = velocities.entries.iterator()
-    while (iterator.hasNext()) {
-        val (id, v) = iterator.next()
-        if (v.firstFrameTimeNanos == 0L) {
-            v.firstFrameTimeNanos = frameTimeNanos
-            continue
-        }
-        val elapsedMs = (frameTimeNanos - v.firstFrameTimeNanos) / 1_000_000.0
-        if (elapsedMs <= 0.0) continue
-        val extraMs = elapsedMs.coerceAtMost(v.maxExtraMs).toFloat()
-        val nextX = (v.ledX + v.vx * extraMs).coerceAtLeast(minOf(v.sampleX, 0f))
-        val nextY = (v.ledY + v.vy * extraMs).coerceAtLeast(minOf(v.sampleY, 0f))
-        stepped.add(NIScrollOffset(id = id, x = nextX, y = nextY))
-        if (elapsedMs >= v.maxExtraMs) {
-            iterator.remove()
-        }
-    }
-    return stepped
+/** Where the scrollers `ids` are at page time `nowMs`, kept within their scroll range. */
+internal fun projectScrollOffsets(
+    nowMs: Double,
+    motions: Map<String, NIScrollMotion>,
+    ends: Map<String, Pair<Float, Float>>,
+    ids: Collection<String>,
+): List<NIScrollOffset> = ids.mapNotNull { id ->
+    val motion = motions[id] ?: return@mapNotNull null
+    val last = motion.last
+    val age = (nowMs - last.atMs).coerceIn(0.0, MAX_PROJECTION_MS).toFloat()
+    val end = ends[id]
+    NIScrollOffset(
+        id,
+        project(last.x, motion.vx, age, end?.first),
+        project(last.y, motion.vy, age, end?.second),
+    )
 }
 
-private const val MAX_LEAD_GAP_MS = 50.0
-private const val MAX_STALL_CONTINUATION_MS = 90.0
-private const val MAX_LEAD_PERIODS = 1.0
-private const val INITIAL_STEP_PERIODS = 1.9
-private const val MAX_INITIAL_STEP_PX = 240f
-private const val MAX_STALL_STEP_PX = 280f
-private const val MIN_EXTRA_LEAD_PERIODS = 2.0
-private const val MAX_EXTRA_LEAD_MS = 22.0
+/** Whether `motion` still moves at page time `nowMs`. */
+internal fun projects(motion: NIScrollMotion, nowMs: Double): Boolean =
+    motion.moving && nowMs - motion.last.atMs <= MAX_PROJECTION_MS
+
+private fun project(offset: Float, velocity: Float, age: Float, end: Float?): Float =
+    (offset + velocity * age).coerceIn(minOf(offset, 0f), maxOf(offset, end ?: Float.MAX_VALUE))
+
+/** A sample this long after the one before starts a new movement rather than continuing its speed. */
+private const val MAX_SAMPLE_GAP_MS = 100.0
+private const val VELOCITY_WINDOW_MS = 50.0
+
+/** About four 60 Hz frames: a scroller is not carried further past a sample the page has not followed. */
+private const val MAX_PROJECTION_MS = 66.0

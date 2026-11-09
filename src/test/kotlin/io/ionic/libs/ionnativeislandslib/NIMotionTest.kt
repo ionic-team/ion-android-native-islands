@@ -4,7 +4,6 @@ import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
-import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -115,62 +114,42 @@ class NIMotionTest {
         assertNull(clock.pageTime(5_017_000_000L))
     }
 
-    private fun payload(easing: JSONObject? = JSONObject().put("bezier", JSONArray(listOf(0, 0.8, 0.3, 1)))) =
-        JSONArray().put(
-            JSONObject()
-                .put("id", "motion-1")
-                .put(
-                    "animations",
-                    JSONArray().put(
-                        JSONObject()
-                            .put("channel", "translate")
-                            .put(
-                                "keyframes",
-                                JSONArray()
-                                    .put(
-                                        JSONObject().put("offset", 0).put("value", JSONArray(listOf(128, 0))).apply {
-                                            if (easing != null) put("easing", easing)
-                                        },
-                                    )
-                                    .put(JSONObject().put("offset", 1).put("value", JSONArray(listOf(0, 0)))),
-                            )
-                            .put("delay", 0)
-                            .put("endDelay", 0)
-                            .put("duration", 400)
-                            .put("iterations", 1)
-                            .put("iterationStart", 0)
-                            .put("direction", "normal")
-                            .put("fill", "forwards")
-                            .put("startTime", 1000.5)
-                            .put("playbackRate", 1)
-                            .put("sampledTime", 0),
-                    ),
-                ),
-        )
+    @Test
+    fun `a layout's motions play as the page's do`() {
+        fun motion(change: (JSONObject) -> Unit = {}): NIMotion {
+            val envelope = JSONObject()
+                .put("components", JSONArray())
+                .put("order", JSONArray())
+                .put("exclusions", JSONObject())
+                .put("cutouts", JSONObject())
+                .put("scrollContainers", JSONArray())
+                .put("sentAt", 1000.0)
+                .put("motions", NativeIslandsLayoutValidationTest.motions(change))
+            return requireNotNull(NILayoutPayload.read(envelope) { _, _ -> }).motions.getValue("motion-1")
+        }
+        assertEquals(-128.0 * 0.9430190304233406, motion().offset(1200.5).first, 1e-4)
+        assertTrue(motion { it.put("iterations", JSONObject.NULL) }.runsAfter(1.0e8))
+        val scaled = motion {
+            it.put("channel", "scale")
+            it.getJSONArray("keyframes").getJSONObject(0).put("value", JSONArray(listOf(1, 1)))
+            it.getJSONArray("keyframes").getJSONObject(1).put("value", JSONArray(listOf(0.97, 0.97)))
+        }
+        assertEquals(0.97, scaled.scale(5000.0).first, 1e-9)
+    }
 
     @Test
-    fun `a motion payload is checked and read`() {
-        val (ids, error) = NIMotionPayload.validate(payload())
-        assertNull(error)
-        assertEquals(setOf("motion-1"), ids)
-        val motion = NIMotionPayload.parse(payload())["motion-1"]
-        assertNotNull(motion)
-        assertEquals(-128.0 * 0.9430190304233406, motion!!.offset(1200.5).first, 1e-4)
-        assertNull(NIMotionPayload.pathError(JSONArray(listOf("motion-1")), ids, "component 'a'"))
-        assertEquals(
-            "component 'a' motionPath references unknown motion 'motion-2'",
-            NIMotionPayload.pathError(JSONArray(listOf("motion-2")), ids, "component 'a'"),
+    fun `a scale is relative to the one the layout was drawn at`() {
+        val press = NIMotion(
+            listOf(
+                slide(doubleArrayOf(1.0, 1.0), doubleArrayOf(0.5, 0.25), channel = NIMotionChannel.SCALE, sampledTime = 200.0),
+            ),
         )
-        assertNotNull(NIMotionPayload.validate(payload(JSONObject().put("bezier", JSONArray(listOf(2, 0, 0, 1))))).second)
-        assertNotNull(NIMotionPayload.validate(payload(JSONObject().put("steps", 0).put("jump", "end"))).second)
-        val badChannel = payload().also {
-            it.getJSONObject(0).getJSONArray("animations").getJSONObject(0).put("channel", "scale")
-        }
-        assertNotNull(NIMotionPayload.validate(badChannel).second)
-        val infinite = payload().also {
-            it.getJSONObject(0).getJSONArray("animations").getJSONObject(0).put("iterations", JSONObject.NULL)
-        }
-        assertNull(NIMotionPayload.validate(infinite).second)
-        assertTrue(NIMotionPayload.parse(infinite)["motion-1"]!!.runsAfter(1.0e8))
+        assertTrue(press.scales)
+        assertEquals(1.0 to 1.0, press.scale(1200.0))
+        val (x, y) = press.scale(1400.0)
+        assertEquals(0.5 / 0.75, x, 1e-9)
+        assertEquals(0.25 / 0.625, y, 1e-9)
+        assertEquals(0.0 to 0.0, press.offset(1400.0))
+        assertFalse(NIMotion(listOf(slide(doubleArrayOf(0.0, 0.0), doubleArrayOf(1.0, 1.0)))).scales)
     }
 }

@@ -1,0 +1,501 @@
+package io.ionic.libs.ionnativeislandslib
+
+import android.content.Context
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.LinearGradient
+import android.graphics.Matrix
+import android.graphics.Outline
+import android.graphics.Paint
+import android.graphics.Path
+import android.graphics.PorterDuff
+import android.graphics.PorterDuffXfermode
+import android.graphics.Rect
+import android.graphics.Region
+import android.graphics.Shader
+import android.os.Build
+import android.view.MotionEvent
+import android.view.View
+import android.view.ViewOutlineProvider
+import android.widget.FrameLayout
+import androidx.core.graphics.withClip
+import androidx.core.graphics.withSave
+import androidx.core.view.isGone
+import kotlin.math.atan2
+import kotlin.math.ceil
+import kotlin.math.cos
+import kotlin.math.floor
+import kotlin.math.hypot
+import kotlin.math.roundToInt
+import kotlin.math.sin
+
+internal data class NITint(
+    val region: NIVisualCutout,
+    val color: Int,
+    val alphaStops: List<Pair<Float, Double>>? = null,
+)
+
+internal data class NIVisualCutout(
+    val left: Float,
+    val top: Float,
+    val right: Float,
+    val bottom: Float,
+    val cornerRadii: NICornerRadii,
+    val clips: List<NIVisualCutout> = emptyList(),
+) {
+    fun containsBox(width: Float, height: Float): Boolean {
+        if (left > 0f || top > 0f || right < width || bottom < height) return false
+        val r = cornerRadii
+        return (r.topLeft <= 0f || left + r.topLeft <= 0f || top + r.topLeft <= 0f) &&
+            (r.topRight <= 0f || right - r.topRight >= width || top + r.topRight <= 0f) &&
+            (r.bottomRight <= 0f || right - r.bottomRight >= width || bottom - r.bottomRight >= height) &&
+            (r.bottomLeft <= 0f || left + r.bottomLeft <= 0f || bottom - r.bottomLeft >= height)
+    }
+}
+
+internal data class NIProjectedRegion(
+    val rect: NIViewRect,
+    val clips: List<NIViewRect>,
+) {
+    fun covers(
+        x: Float,
+        y: Float,
+    ): Boolean = rect.contains(x, y) && clips.all { it.contains(x, y) }
+
+    /** This region in the pixels of a host whose top-left is at screen (`left`, `top`). */
+    fun asCutout(left: Float, top: Float): NIVisualCutout =
+        NIVisualCutoutGeometry.localizeOne(left, top, rect).copy(clips = NIVisualCutoutGeometry.localize(left, top, clips))
+}
+
+internal object NIVisualCutoutGeometry {
+    /** A screen rect in the pixels of a host whose top-left is at screen (`left`, `top`). */
+    fun localizeOne(left: Float, top: Float, cutout: NIViewRect): NIVisualCutout =
+        NIVisualCutout(cutout.left - left, cutout.top - top, cutout.right - left, cutout.bottom - top, cutout.cornerRadii)
+
+    fun localize(left: Float, top: Float, cutouts: List<NIViewRect>): List<NIVisualCutout> =
+        cutouts.map { cutout -> localizeOne(left, top, cutout) }
+}
+
+internal object NIProtectedClipGeometry {
+    private fun intersect(a: NIViewRect, b: NIVisualCutout): NIViewRect? {
+        val left = maxOf(a.left, b.left)
+        val top = maxOf(a.top, b.top)
+        val right = minOf(a.right, b.right)
+        val bottom = minOf(a.bottom, b.bottom)
+        return if (left < right && top < bottom) NIViewRect(left, top, right, bottom) else null
+    }
+
+    fun visibleRect(
+        width: Int,
+        height: Int,
+        viewport: NIVisualCutout,
+        scrollports: List<NIVisualCutout>,
+        cutouts: List<NIVisualCutout>,
+    ): NIViewRect? {
+        if (!viewport.cornerRadii.isSquare) return null
+        var visible = intersect(NIViewRect(0f, 0f, width.toFloat(), height.toFloat()), viewport)
+            ?: return NIViewRect(0f, 0f, 0f, 0f)
+        for (clip in scrollports) {
+            if (!clip.cornerRadii.isSquare) return null
+            visible = intersect(visible, clip) ?: return NIViewRect(0f, 0f, 0f, 0f)
+        }
+        for (cutout in cutouts) {
+            var covered: NIViewRect? = NIViewRect(cutout.left, cutout.top, cutout.right, cutout.bottom)
+            for (clip in cutout.clips) covered = covered?.let { intersect(it, clip) }
+            val region = covered ?: continue
+            val overlap = intersect(visible, NIVisualCutout(region.left, region.top, region.right, region.bottom, NICornerRadii.SQUARE)) ?: continue
+            visible = when {
+                overlap.left <= visible.left && overlap.right >= visible.right && overlap.top <= visible.top ->
+                    visible.copy(top = overlap.bottom)
+                overlap.left <= visible.left && overlap.right >= visible.right && overlap.bottom >= visible.bottom ->
+                    visible.copy(bottom = overlap.top)
+                overlap.top <= visible.top && overlap.bottom >= visible.bottom && overlap.left <= visible.left ->
+                    visible.copy(left = overlap.right)
+                overlap.top <= visible.top && overlap.bottom >= visible.bottom && overlap.right >= visible.right ->
+                    visible.copy(right = overlap.left)
+                else -> return null
+            }
+        }
+        return visible
+    }
+}
+
+/**
+ * Holds one island where the container places it: an axis-aligned frame on the island's screen
+ * box, which cuts, tints and clips it there, around a body that draws the island's own box turned,
+ * skewed or scaled as the page draws it, rounded in its own space.
+ */
+internal class NativeIslandHost(
+    context: Context,
+    view: View,
+    accessibility: NativeIslandAccessibility,
+    private var protectedSurface: NativeIslandSurfaceClip?,
+) : FrameLayout(context) {
+    /** A tint's gradient, drawn across a unit height and stretched over the tint each frame. */
+    private class TintShader(val color: Int, val stops: List<Pair<Float, Double>>, val shader: Shader)
+
+    private val body = NIIslandBody(context)
+    private val bodyAnimationMatrix = Matrix()
+    private val matrixValues = FloatArray(9)
+    /** Where the body's px land in the host's, as drawn: below API 29 without skew. */
+    private var bodyMatrix = NIAffine.IDENTITY
+    private var givenBodyMatrix: NIAffine? = null
+    private var cutouts: List<NIVisualCutout> = emptyList()
+    private var tints: List<NITint> = emptyList()
+    private var tintShaders: List<TintShader?> = emptyList()
+    private val tintMatrix = Matrix()
+    private val tintPaint = Paint().apply { xfermode = PorterDuffXfermode(PorterDuff.Mode.SRC_ATOP) }
+    private var scrollports: List<NIVisualCutout> = emptyList()
+    private var givenScrollports: List<NIVisualCutout> = emptyList()
+    private var viewport: NIVisualCutout? = null
+    private val shapePath = Path()
+    private val clipPath = Path()
+    private val visibleRect = Rect()
+    /** The visible rect the protected surface was last given; null before it is given one. */
+    private var sentVisibleRect: Rect? = null
+
+    init {
+        visibility = GONE
+        importantForAccessibility =
+            if (accessibility == NativeIslandAccessibility.NATIVE) {
+                IMPORTANT_FOR_ACCESSIBILITY_AUTO
+            } else {
+                IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
+            }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            importantForContentCapture = IMPORTANT_FOR_CONTENT_CAPTURE_NO_EXCLUDE_DESCENDANTS
+        }
+        body.addView(view, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
+        addView(body, LayoutParams(1, 1))
+        sendVisibleRect(Rect())
+    }
+
+    /** Shows `view` in place of the island's current view, keeping where and how the host is placed. */
+    fun replace(view: View, protectedSurface: NativeIslandSurfaceClip?) {
+        body.removeAllViews()
+        body.addView(view, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
+        this.protectedSurface = protectedSurface
+        sentVisibleRect = null
+        sendVisibleRect(Rect())
+        viewport?.let(::setProtectedClip)
+    }
+
+    /**
+     * Hides the host but keeps it laid out: coming back from GONE lays out its whole subtree again
+     * in the frame a page slides back over it.
+     */
+    fun stow() {
+        if (!isGone) visibility = INVISIBLE
+        alpha = 1f
+        setCutouts(emptyList())
+        setScrollports(emptyList())
+    }
+
+    /** Lays the island out at its own size, `width` x `height` px, its corners rounded to `radii`. */
+    fun layOutBody(width: Int, height: Int, radii: NICornerRadii) {
+        val layoutParams = body.layoutParams
+        if (layoutParams.width != width || layoutParams.height != height) {
+            layoutParams.width = width
+            layoutParams.height = height
+            body.layoutParams = layoutParams
+        }
+        body.setRadii(radii)
+    }
+
+    /**
+     * Covers `width` x `height` screen px from (`left`, `top`), and draws the island's px there by
+     * `matrix`, from the host's top-left.
+     */
+    fun place(left: Float, top: Float, width: Int, height: Int, matrix: NIAffine) {
+        translationX = left
+        translationY = top
+        cover(width, height)
+        if (givenBodyMatrix == matrix) return
+        givenBodyMatrix = matrix
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            bodyAnimationMatrix.setValues(matrix.values())
+            body.animationMatrix = bodyAnimationMatrix
+            bodyMatrix = matrix
+            return
+        }
+        // Below API 29 a view only turns and scales: draw the nearest of those, without skew.
+        val scaleX = hypot(matrix.a, matrix.b)
+        val scaleY = if (scaleX == 0f) 0f else (matrix.a * matrix.d - matrix.b * matrix.c) / scaleX
+        val angle = atan2(matrix.b, matrix.a)
+        body.pivotX = 0f
+        body.pivotY = 0f
+        body.scaleX = scaleX
+        body.scaleY = scaleY
+        body.rotation = Math.toDegrees(angle.toDouble()).toFloat()
+        body.translationX = matrix.e
+        body.translationY = matrix.f
+        bodyMatrix = NIAffine(cos(angle) * scaleX, sin(angle) * scaleX, -sin(angle) * scaleY, cos(angle) * scaleY, matrix.e, matrix.f)
+    }
+
+    /**
+     * Sizes the frame to `width` x `height` px. Its body keeps its own size, so once laid out the
+     * frame only moves its edges: a box that scales every frame does not lay the page out again.
+     */
+    private fun cover(width: Int, height: Int) {
+        val layoutParams = layoutParams
+        if (layoutParams.width == width && layoutParams.height == height) return
+        layoutParams.width = width
+        layoutParams.height = height
+        if (isLaidOut && !isLayoutRequested) {
+            right = left + width
+            bottom = top + height
+        } else {
+            this.layoutParams = layoutParams
+        }
+    }
+
+    private fun NIAffine.values(): FloatArray =
+        matrixValues.also {
+            it[0] = a; it[1] = c; it[2] = e
+            it[3] = b; it[4] = d; it[5] = f
+            it[6] = 0f; it[7] = 0f; it[8] = 1f
+        }
+
+    /**
+     * Cuts `cutouts` out of the island, paints `tints` on it, clips it to `scrollports`, and tells a
+     * protected surface what of it shows inside `viewport`; all in the host's own pixels.
+     */
+    fun clip(
+        cutouts: List<NIVisualCutout>,
+        tints: List<NITint>,
+        scrollports: List<NIVisualCutout>,
+        viewport: NIVisualCutout,
+    ) {
+        setCutouts(cutouts)
+        setTints(tints)
+        setScrollports(scrollports)
+        setProtectedClip(viewport)
+    }
+
+    /** A touch in the host's pixels goes to the island in its own, through the body's drawn matrix. */
+    override fun dispatchTouchEvent(event: MotionEvent): Boolean {
+        val drawn = Matrix().apply { setValues(bodyMatrix.values()) }
+        val inverse = Matrix()
+        if (!drawn.invert(inverse)) return false
+        val local = MotionEvent.obtain(event)
+        local.transform(inverse)
+        val handled = body.dispatchTouchEvent(local)
+        local.recycle()
+        return handled
+    }
+
+    private fun setProtectedClip(viewport: NIVisualCutout) {
+        this.viewport = viewport
+        if (protectedSurface == null) return
+        val visible = NIProtectedClipGeometry.visibleRect(width, height, viewport, scrollports, cutouts)
+        if (visible == null) visibleRect.setEmpty() else inBody(visible, visibleRect)
+        sendVisibleRect(visibleRect)
+    }
+
+    /** Gives the protected surface its own copy of `rect`, when that changed. */
+    private fun sendVisibleRect(rect: Rect) {
+        val surface = protectedSurface ?: return
+        if (rect == sentVisibleRect) return
+        val sent = Rect(rect)
+        sentVisibleRect = sent
+        surface.setVisibleRect(sent)
+    }
+
+    /**
+     * Sets `into` to `visible`, a rect of the host's pixels, in the island's; empty when a turn or
+     * skew keeps a clipped part of it from being one.
+     */
+    private fun inBody(visible: NIViewRect, into: Rect) {
+        val inverse = bodyMatrix.inverted()
+        if (inverse == null) {
+            into.setEmpty()
+            return
+        }
+        if (bodyMatrix.b != 0f || bodyMatrix.c != 0f) {
+            val whole = visible.left <= 0f && visible.top <= 0f && visible.right >= width && visible.bottom >= height
+            if (whole) into.set(0, 0, body.layoutParams.width, body.layoutParams.height) else into.setEmpty()
+            return
+        }
+        val x1 = inverse.mapX(visible.left, 0f)
+        val x2 = inverse.mapX(visible.right, 0f)
+        val y1 = inverse.mapY(0f, visible.top)
+        val y2 = inverse.mapY(0f, visible.bottom)
+        into.set(
+            ceil(minOf(x1, x2)).toInt(),
+            ceil(minOf(y1, y2)).toInt(),
+            floor(maxOf(x1, x2)).toInt(),
+            floor(maxOf(y1, y2)).toInt(),
+        )
+    }
+
+    private fun setCutouts(value: List<NIVisualCutout>) {
+        if (cutouts == value) return
+        cutouts = value
+        invalidate()
+    }
+
+    private fun setTints(value: List<NITint>) {
+        if (tints == value) return
+        val previous = tintShaders
+        tints = value
+        tintShaders = value.mapIndexed { index, tint ->
+            val stops = tint.alphaStops ?: return@mapIndexed null
+            previous.getOrNull(index)?.takeIf { it.color == tint.color && it.stops == stops }
+                ?: TintShader(
+                    tint.color,
+                    stops,
+                    LinearGradient(
+                        0f, 0f, 0f, 1f,
+                        stops.map { (_, alpha) ->
+                            (tint.color and 0x00ffffff) or ((Color.alpha(tint.color) * alpha).roundToInt() shl 24)
+                        }.toIntArray(),
+                        stops.map { it.first }.toFloatArray(),
+                        Shader.TileMode.CLAMP,
+                    ),
+                )
+        }
+        invalidate()
+    }
+
+    private fun setScrollports(value: List<NIVisualCutout>) {
+        givenScrollports = value
+        val clipping = value.filterNot { it.clips.isEmpty() && it.containsBox(width.toFloat(), height.toFloat()) }
+        if (scrollports == clipping) return
+        scrollports = clipping
+        invalidate()
+    }
+
+    override fun onSizeChanged(width: Int, height: Int, oldWidth: Int, oldHeight: Int) {
+        super.onSizeChanged(width, height, oldWidth, oldHeight)
+        setScrollports(givenScrollports)
+        viewport?.let(::setProtectedClip)
+    }
+
+    override fun dispatchDraw(canvas: Canvas) {
+        if (cutouts.isEmpty() && scrollports.isEmpty()) {
+            drawTinted(canvas)
+            return
+        }
+        canvas.withSave {
+            for (scrollport in scrollports) {
+                clipShape(this, scrollport, out = false)
+                for (clip in scrollport.clips) clipShape(this, clip, out = false)
+            }
+            for (cutout in cutouts) {
+                if (cutout.clips.isEmpty()) {
+                    clipShape(this, cutout, out = true)
+                } else {
+                    // Only a cut its own scrollports trim needs the shapes combined.
+                    regionPath(cutout, shapePath)
+                    clipOut(this, shapePath)
+                }
+            }
+            drawTinted(this)
+        }
+    }
+
+    private fun clipShape(canvas: Canvas, region: NIVisualCutout, out: Boolean) {
+        if (region.cornerRadii.isSquare) {
+            if (!out) {
+                canvas.clipRect(region.left, region.top, region.right, region.bottom)
+            } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                canvas.clipOutRect(region.left, region.top, region.right, region.bottom)
+            } else {
+                @Suppress("DEPRECATION")
+                canvas.clipRect(region.left, region.top, region.right, region.bottom, Region.Op.DIFFERENCE)
+            }
+            return
+        }
+        roundRectPath(region, shapePath)
+        if (out) clipOut(canvas, shapePath) else canvas.clipPath(shapePath)
+    }
+
+    private fun clipOut(canvas: Canvas, path: Path) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            canvas.clipOutPath(path)
+        } else {
+            @Suppress("DEPRECATION")
+            canvas.clipPath(path, Region.Op.DIFFERENCE)
+        }
+    }
+
+    private fun drawTinted(canvas: Canvas) {
+        if (tints.isEmpty()) {
+            super.dispatchDraw(canvas)
+            return
+        }
+        val layer = canvas.saveLayer(0f, 0f, width.toFloat(), height.toFloat(), null)
+        super.dispatchDraw(canvas)
+        for ((index, tint) in tints.withIndex()) {
+            regionPath(tint.region, shapePath)
+            val gradient = tintShaders[index]?.shader
+            if (gradient != null) {
+                tintMatrix.setScale(1f, tint.region.bottom - tint.region.top)
+                tintMatrix.postTranslate(0f, tint.region.top)
+                gradient.setLocalMatrix(tintMatrix)
+            }
+            tintPaint.shader = gradient
+            tintPaint.color = if (gradient == null) tint.color else Color.WHITE
+            canvas.drawPath(shapePath, tintPaint)
+        }
+        canvas.restoreToCount(layer)
+    }
+
+    /** Sets `path` to `region`, cut to its clips. */
+    private fun regionPath(region: NIVisualCutout, path: Path) {
+        roundRectPath(region, path)
+        for (clip in region.clips) {
+            roundRectPath(clip, clipPath)
+            path.op(clipPath, Path.Op.INTERSECT)
+        }
+    }
+
+    private fun roundRectPath(region: NIVisualCutout, path: Path) {
+        path.reset()
+        path.addRoundRect(region.left, region.top, region.right, region.bottom, region.cornerRadii.pathRadii(), Path.Direction.CW)
+    }
+}
+
+/** The island's own box, rounded in its own space: by its outline where one can, else by a clip. */
+private class NIIslandBody(context: Context) : FrameLayout(context) {
+    private var shape: NICornerRadii? = null
+    private var outlineShape: NIOutlineShape? = null
+    private var outlined = false
+    private val shapePath = Path()
+
+    init {
+        clipToOutline = true
+    }
+
+    fun setRadii(radii: NICornerRadii) {
+        val outline = NIOutlineShape.of(radii)
+        val clipped = if (outline == null) radii else null
+        if (shape != clipped) {
+            shape = clipped
+            invalidate()
+        }
+        if (outlined && outlineShape == outline) return
+        outlined = true
+        outlineShape = outline
+        outlineProvider = object : ViewOutlineProvider() {
+            override fun getOutline(view: View, target: Outline) {
+                val shape = outline ?: NIOutlineShape.SQUARE
+                target.setRoundRect(-shape.left, -shape.top, view.width + shape.right, view.height + shape.bottom, shape.radius)
+            }
+        }
+        invalidateOutline()
+    }
+
+    override fun dispatchDraw(canvas: Canvas) {
+        val radii = shape
+        if (radii == null) {
+            super.dispatchDraw(canvas)
+            return
+        }
+        val width = width.toFloat()
+        val height = height.toFloat()
+        shapePath.reset()
+        shapePath.addRoundRect(0f, 0f, width, height, radii.fitted(width, height).pathRadii(), Path.Direction.CW)
+        canvas.withClip(shapePath) { super.dispatchDraw(this) }
+    }
+}

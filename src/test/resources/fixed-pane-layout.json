@@ -27,7 +27,6 @@
       "active": true
     }
   ],
-  "documentRange": 0,
   "scrollContainers": [
     {
       "id": "scroll-1",
@@ -45,7 +44,6 @@
       },
       "scrollPath": [],
       "coordinateSpace": "viewport",
-      "viewportFixed": false,
       "contentWidth": 1000,
       "contentHeight": 800,
       "offsetX": 0,

@@ -1,7 +1,5 @@
 package io.ionic.libs.ionnativeislandslib
 
-import org.json.JSONArray
-import org.json.JSONObject
 import kotlin.math.abs
 import kotlin.math.floor
 import kotlin.math.max
@@ -106,7 +104,7 @@ internal sealed interface NIEasing {
 
 private fun lerp(from: Double, to: Double, amount: Double): Double = from + (to - from) * amount
 
-internal enum class NIMotionChannel { TRANSLATE, OPACITY }
+internal enum class NIMotionChannel { TRANSLATE, OPACITY, SCALE }
 
 internal class NIMotionKeyframe(
     val offset: Double,
@@ -116,15 +114,16 @@ internal class NIMotionKeyframe(
 
 internal class NIMotionAnimation(
     val channel: NIMotionChannel,
-    val keyframes: List<NIMotionKeyframe>,
-    val easing: NIEasing,
-    val delay: Double,
-    val duration: Double,
-    val iterations: Double,
-    val iterationStart: Double,
-    val direction: String,
-    val startTime: Double,
-    val playbackRate: Double,
+    private val keyframes: List<NIMotionKeyframe>,
+    private val easing: NIEasing,
+    private val delay: Double,
+    private val duration: Double,
+    private val iterations: Double,
+    private val iterationStart: Double,
+    private val direction: String,
+    private val startTime: Double,
+    private val playbackRate: Double,
+    /** The local time the layout measured the animation at. */
     val sampledTime: Double,
 ) {
     private val activeDuration = if (iterations.isInfinite()) Double.POSITIVE_INFINITY else duration * iterations
@@ -170,249 +169,40 @@ internal class NIMotionAnimation(
     }
 }
 
-internal class NIMotion(val animations: List<NIMotionAnimation>) {
-    private val translation = animations.firstOrNull { it.channel == NIMotionChannel.TRANSLATE }
-    private val fade = animations.firstOrNull { it.channel == NIMotionChannel.OPACITY }
-    private val sampled = translation?.valueAt(translation.sampledTime)
+/** The page's animations of one element, as native follows them from the layout they were measured in. */
+internal class NIMotion(private val animations: List<NIMotionAnimation>) {
+    /** An animation, and the value it had in the layout native draws from. */
+    private class Measured(val animation: NIMotionAnimation) {
+        val inLayout: DoubleArray = animation.valueAt(animation.sampledTime)
 
-    private var evaluatedAt = Double.NaN
-    private var offset = 0.0 to 0.0
-    private var opacity: Double? = null
-
-    private fun evaluate(pageTime: Double) {
-        if (pageTime == evaluatedAt) return
-        evaluatedAt = pageTime
-        offset = if (translation != null && sampled != null) {
-            val now = translation.valueAt(translation.localTime(pageTime))
-            (now[0] - sampled[0]) to (now[1] - sampled[1])
-        } else {
-            0.0 to 0.0
-        }
-        opacity = fade?.let { min(1.0, max(0.0, it.valueAt(it.localTime(pageTime))[0])) }
+        fun at(pageTime: Double): DoubleArray = animation.valueAt(animation.localTime(pageTime))
     }
 
+    private val translation = channel(NIMotionChannel.TRANSLATE)
+    private val fade = channel(NIMotionChannel.OPACITY)
+    private val scaling = channel(NIMotionChannel.SCALE)
+
+    private fun channel(channel: NIMotionChannel) = animations.firstOrNull { it.channel == channel }?.let(::Measured)
+
+    val scales: Boolean get() = scaling != null
+
+    /** How far the translation has moved since the layout. */
     fun offset(pageTime: Double): Pair<Double, Double> {
-        evaluate(pageTime)
-        return offset
+        val translation = translation ?: return 0.0 to 0.0
+        val now = translation.at(pageTime)
+        return (now[0] - translation.inLayout[0]) to (now[1] - translation.inLayout[1])
     }
 
-    fun opacity(pageTime: Double): Double? {
-        evaluate(pageTime)
-        return opacity
+    /** The scale about this motion's origin, relative to the one the layout drew at. */
+    fun scale(pageTime: Double): Pair<Double, Double> {
+        val scaling = scaling ?: return 1.0 to 1.0
+        val (fromX, fromY) = scaling.inLayout
+        if (fromX <= 0.0 || fromY <= 0.0) return 1.0 to 1.0
+        val now = scaling.at(pageTime)
+        return (now[0] / fromX) to (now[1] / fromY)
     }
+
+    fun opacity(pageTime: Double): Double? = fade?.at(pageTime)?.get(0)?.coerceIn(0.0, 1.0)
 
     fun runsAfter(pageTime: Double): Boolean = animations.any { it.runsAfter(pageTime) }
-}
-
-internal class NIPageClock {
-    private var offsetMs = Double.POSITIVE_INFINITY
-
-    @Synchronized
-    fun sample(pageMs: Double, nativeNanos: Long) {
-        if (!pageMs.isFinite()) return
-        offsetMs = min(offsetMs, nativeNanos / 1_000_000.0 - pageMs)
-    }
-
-    @Synchronized
-    fun pageTime(nativeNanos: Long): Double? = offsetMs.takeIf(Double::isFinite)?.let { nativeNanos / 1_000_000.0 - it }
-
-    @Synchronized
-    fun clear() {
-        offsetMs = Double.POSITIVE_INFINITY
-    }
-}
-
-internal object NIMotionPayload {
-    const val MAX_ANIMATIONS = 2
-    private val directions = setOf("normal", "reverse", "alternate", "alternate-reverse")
-    private val fills = setOf("none", "forwards", "backwards", "both")
-    private val jumps = setOf("start", "end", "none", "both")
-
-    fun validate(value: Any?): Pair<Set<String>, String?> {
-        if (value == null) return emptySet<String>() to null
-        val motions = value as? JSONArray ?: return emptySet<String>() to "motions must be an array"
-        val ids = HashSet<String>()
-        for (index in 0 until motions.length()) {
-            val motion = motions.optJSONObject(index) ?: return ids to "motion $index must be an object"
-            val id = motion.opt("id") as? String
-            if (id == null || !validIdentifier(id)) return ids to "motion $index has an invalid id"
-            if (!ids.add(id)) return ids to "duplicate motion id '$id'"
-            val animations = motion.opt("animations") as? JSONArray
-                ?: return ids to "motion '$id' animations must be an array"
-            if (animations.length() !in 1..MAX_ANIMATIONS) return ids to "motion '$id' has an invalid number of animations"
-            val channels = HashSet<String>()
-            for (entry in 0 until animations.length()) {
-                val animation = animations.optJSONObject(entry)
-                    ?: return ids to "motion '$id' animation $entry must be an object"
-                animationError(animation, channels)?.let { return ids to "motion '$id' animation $entry $it" }
-            }
-        }
-        return ids to null
-    }
-
-    private fun animationError(animation: JSONObject, channels: MutableSet<String>): String? {
-        val channel = animation.opt("channel") as? String
-        if (channel != "translate" && channel != "opacity") return "has an invalid channel"
-        if (!channels.add(channel)) return "repeats a channel"
-        val keyframes = animation.opt("keyframes") as? JSONArray ?: return "keyframes must be an array"
-        if (keyframes.length() < 2) return "has an invalid number of keyframes"
-        var previous = 0.0
-        for (index in 0 until keyframes.length()) {
-            val keyframe = keyframes.optJSONObject(index) ?: return "keyframe $index must be an object"
-            val offset = number(keyframe.opt("offset")) ?: return "keyframe $index has an invalid offset"
-            if (offset < previous || offset > 1.0) return "keyframe offsets must ascend within 0 to 1"
-            if ((index == 0 && offset != 0.0) || (index == keyframes.length() - 1 && offset != 1.0)) {
-                return "keyframes must span 0 to 1"
-            }
-            previous = offset
-            val value = keyframe.opt("value") as? JSONArray ?: return "keyframe $index value must be an array"
-            val size = if (channel == "translate") 2 else 1
-            if (value.length() != size) return "keyframe $index has an invalid value"
-            for (component in 0 until size) {
-                val number = number(value.opt(component)) ?: return "keyframe $index has an invalid value"
-                val valid = if (channel == "translate") {
-                    NIGeometryValidation.validCoordinate(number)
-                } else {
-                    number in 0.0..1.0
-                }
-                if (!valid) return "keyframe $index has an invalid value"
-            }
-            if (keyframe.has("easing")) easingError(keyframe.opt("easing"))?.let { return "keyframe $index $it" }
-        }
-        if (animation.has("easing")) easingError(animation.opt("easing"))?.let { return it }
-        for (name in listOf("startTime", "sampledTime", "delay", "endDelay")) {
-            number(animation.opt(name)) ?: return "has an invalid $name"
-        }
-        val duration = number(animation.opt("duration"))
-        if (duration == null || duration <= 0.0) return "has an invalid duration"
-        val iterations = animation.opt("iterations")
-        if (iterations != JSONObject.NULL) {
-            val count = number(iterations)
-            if (count == null || count < 0.0) return "has an invalid iterations"
-        }
-        val iterationStart = number(animation.opt("iterationStart"))
-        if (iterationStart == null || iterationStart < 0.0) {
-            return "has an invalid iterationStart"
-        }
-        val rate = number(animation.opt("playbackRate"))
-        if (rate == null || rate == 0.0) return "has an invalid playbackRate"
-        if (animation.opt("direction") !in directions) return "has an invalid direction"
-        if (animation.opt("fill") !in fills) return "has an invalid fill"
-        return null
-    }
-
-    private fun easingError(value: Any?): String? {
-        val easing = value as? JSONObject ?: return "easing must be an object"
-        val bezier = easing.opt("bezier") as? JSONArray
-        val steps = easing.opt("steps")
-        val points = easing.opt("points") as? JSONArray
-        val kinds = listOfNotNull(bezier, steps, points).size
-        if (kinds != 1) return "easing must name exactly one function"
-        if (bezier != null) {
-            if (bezier.length() != 4) return "has an invalid cubic Bézier"
-            val values = List(4) { number(bezier.opt(it)) ?: return "has an invalid cubic Bézier" }
-            if (values[0] !in 0.0..1.0 || values[2] !in 0.0..1.0) {
-                return "has an invalid cubic Bézier"
-            }
-        }
-        if (steps != null) {
-            val count = number(steps)
-            val jump = easing.opt("jump") as? String
-            if (count == null || count % 1.0 != 0.0 || count < 1.0 || jump !in jumps) {
-                return "has invalid steps"
-            }
-            if (jump == "none" && count < 2.0) return "has invalid steps"
-        }
-        if (points != null) {
-            if (points.length() % 2 != 0 || points.length() < 4) {
-                return "has invalid linear stops"
-            }
-            var input = Double.NEGATIVE_INFINITY
-            for (index in 0 until points.length()) {
-                val number = number(points.opt(index)) ?: return "has invalid linear stops"
-                if (index % 2 == 0) {
-                    if (number < input) return "has invalid linear stops"
-                    input = number
-                }
-            }
-        }
-        return null
-    }
-
-    fun pathError(value: Any?, ids: Set<String>, label: String): String? {
-        if (value == null) return null
-        val path = value as? JSONArray ?: return "$label motionPath must be an array"
-        val seen = HashSet<String>()
-        for (index in 0 until path.length()) {
-            val id = path.opt(index) as? String ?: return "$label motionPath entry $index has an invalid id"
-            if (id !in ids) return "$label motionPath references unknown motion '$id'"
-            if (!seen.add(id)) return "$label motionPath repeats motion '$id'"
-        }
-        return null
-    }
-
-    fun parse(value: JSONArray?): Map<String, NIMotion> {
-        if (value == null) return emptyMap()
-        val motions = LinkedHashMap<String, NIMotion>()
-        for (index in 0 until value.length()) {
-            val motion = value.getJSONObject(index)
-            val animations = motion.getJSONArray("animations")
-            val id = motion.getString("id")
-            motions[id] = NIMotion(
-                List(animations.length()) { entry -> animation(animations.getJSONObject(entry)) },
-            )
-        }
-        return motions
-    }
-
-    fun path(value: Any?): List<String> {
-        val path = value as? JSONArray ?: return emptyList()
-        return List(path.length()) { path.getString(it) }
-    }
-
-    private fun animation(value: JSONObject): NIMotionAnimation {
-        val keyframes = value.getJSONArray("keyframes")
-        return NIMotionAnimation(
-            channel = if (value.getString("channel") == "opacity") NIMotionChannel.OPACITY else NIMotionChannel.TRANSLATE,
-            keyframes = List(keyframes.length()) { index ->
-                val keyframe = keyframes.getJSONObject(index)
-                val numbers = keyframe.getJSONArray("value")
-                NIMotionKeyframe(
-                    offset = keyframe.getDouble("offset"),
-                    value = DoubleArray(numbers.length()) { numbers.getDouble(it) },
-                    easing = easing(keyframe.optJSONObject("easing")),
-                )
-            },
-            easing = easing(value.optJSONObject("easing")),
-            delay = value.getDouble("delay"),
-            duration = value.getDouble("duration"),
-            iterations = if (value.isNull("iterations")) Double.POSITIVE_INFINITY else value.getDouble("iterations"),
-            iterationStart = value.getDouble("iterationStart"),
-            direction = value.getString("direction"),
-            startTime = value.getDouble("startTime"),
-            playbackRate = value.getDouble("playbackRate"),
-            sampledTime = value.getDouble("sampledTime"),
-        )
-    }
-
-    private fun easing(value: JSONObject?): NIEasing {
-        if (value == null) return NIEasing.Linear
-        value.optJSONArray("bezier")?.let { bezier ->
-            return NIEasing.CubicBezier(bezier.getDouble(0), bezier.getDouble(1), bezier.getDouble(2), bezier.getDouble(3))
-        }
-        value.optJSONArray("points")?.let { points ->
-            val count = points.length() / 2
-            return NIEasing.Points(
-                DoubleArray(count) { points.getDouble(it * 2) },
-                DoubleArray(count) { points.getDouble(it * 2 + 1) },
-            )
-        }
-        if (value.has("steps")) return NIEasing.Steps(value.getInt("steps"), value.getString("jump"))
-        return NIEasing.Linear
-    }
-
-    private fun number(value: Any?): Double? = (value as? Number)?.toDouble()?.takeIf(Double::isFinite)
-
-    private fun validIdentifier(value: String): Boolean =
-        NIBridgeSecurity.isValidIdentifier(value)
 }

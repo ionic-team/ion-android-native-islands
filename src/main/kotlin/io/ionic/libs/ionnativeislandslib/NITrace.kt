@@ -3,19 +3,22 @@ package io.ionic.libs.ionnativeislandslib
 import android.os.Build
 import android.os.Trace
 
+/** System trace sections and markers; their names are only built while tracing is on. */
 internal object NITrace {
-    private fun enabled(): Boolean =
+    @PublishedApi
+    internal fun enabled(): Boolean =
         Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && Trace.isEnabled()
 
-    private inline fun section(
-        name: String,
+    inline fun offsets(
+        sequence: Long,
+        layoutSeq: Long,
         body: () -> Unit,
     ) {
         if (!enabled()) {
             body()
             return
         }
-        Trace.beginSection(name)
+        Trace.beginSection("NI.offsets#$sequence@$layoutSeq")
         try {
             body()
         } finally {
@@ -23,14 +26,11 @@ internal object NITrace {
         }
     }
 
-    inline fun offsets(
-        sequence: Long,
-        layoutSeq: Long,
-        body: () -> Unit,
-    ) = section("NI.offsets#$sequence@$layoutSeq", body)
+    private inline fun marker(name: () -> String) {
+        if (enabled()) mark(name())
+    }
 
-    private fun marker(name: String) {
-        if (!enabled()) return
+    private fun mark(name: String) {
         Trace.beginSection(name)
         Trace.endSection()
     }
@@ -38,22 +38,22 @@ internal object NITrace {
     fun offsetQueued(
         sequence: Long,
         layoutSeq: Long,
-    ) = marker("NI.offsets#$sequence@$layoutSeq=queued")
+    ) = marker { "NI.offsets#$sequence@$layoutSeq=queued" }
 
     fun offsetDequeued(
         sequence: Long,
         layoutSeq: Long,
-    ) = marker("NI.offsets#$sequence@$layoutSeq=dequeued")
+    ) = marker { "NI.offsets#$sequence@$layoutSeq=dequeued" }
 
     fun offsetOutcome(
         sequence: Long,
         outcome: String,
-    ) = marker("NI.offsets#$sequence=$outcome")
+    ) = marker { "NI.offsets#$sequence=$outcome" }
 
     fun heldDrained(
         sequence: Long,
         installedLayoutSeq: Long,
-    ) = marker("NI.held#$sequence@$installedLayoutSeq")
+    ) = marker { "NI.held#$sequence@$installedLayoutSeq" }
 
-    fun layoutInstalled(layoutSeq: Long) = marker("NI.layout#$layoutSeq=installed")
+    fun layoutInstalled(layoutSeq: Long) = marker { "NI.layout#$layoutSeq=installed" }
 }

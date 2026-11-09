@@ -9,21 +9,24 @@ enum class NativeIslandAccessibility {
 }
 
 object NativeIslandsRegistry {
-    internal val factories =
-        NIIslandFactoryRegistry<(Context, Activity) -> NativeIsland>()
+    internal data class Entry(
+        val accessibility: NativeIslandAccessibility,
+        val requiresUnobscuredSurface: Boolean,
+        val factory: (Context, Activity) -> NativeIsland,
+    )
 
-    /**
-     * Registers a native component type before its custom element is mounted.
-     */
+    private val entries = HashMap<String, Entry>()
+
+    /** Registers a native component type before its custom element is mounted. */
     @JvmStatic
     @JvmOverloads
-    @Synchronized
     fun register(
         componentName: String,
         accessibility: NativeIslandAccessibility = NativeIslandAccessibility.WEB,
         factory: (Context, Activity) -> NativeIsland,
     ) = register(componentName, accessibility, false, factory)
 
+    /** Registering a name again keeps the first factory; it must repeat the same options. */
     @JvmStatic
     @Synchronized
     fun register(
@@ -32,19 +35,33 @@ object NativeIslandsRegistry {
         requiresUnobscuredSurface: Boolean,
         factory: (Context, Activity) -> NativeIsland,
     ) {
-        require(NIBridgeSecurity.isValidIdentifier(componentName)) {
+        require(validIdentifier(componentName)) {
             "componentName must be a valid native component identifier"
         }
-        factories.register(
-            componentName,
-            accessibility,
-            requiresUnobscuredSurface,
-            factory,
-        )
+        val existing = entries[componentName]
+        if (existing == null) {
+            entries[componentName] = Entry(accessibility, requiresUnobscuredSurface, factory)
+            return
+        }
+        require(
+            existing.accessibility == accessibility &&
+                existing.requiresUnobscuredSurface == requiresUnobscuredSurface,
+        ) {
+            "native component '$componentName' is already registered with different options"
+        }
     }
 
-    internal fun entry(
-        type: String,
-    ): NIIslandFactoryRegistry.Entry<(Context, Activity) -> NativeIsland>? =
-        factories.entry(type)
+    /**
+     * Makes a registered component for a native host that places it itself and owns its
+     * lifecycle. Null when nothing is registered under the name.
+     */
+    @JvmStatic
+    fun make(
+        componentName: String,
+        context: Context,
+        activity: Activity,
+    ): NativeIsland? = entry(componentName)?.factory?.invoke(context, activity)
+
+    @Synchronized
+    internal fun entry(type: String): Entry? = entries[type]
 }

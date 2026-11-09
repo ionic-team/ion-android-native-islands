@@ -1,5 +1,10 @@
 package io.ionic.libs.ionnativeislandslib
 
+import kotlin.math.hypot
+
+/** A scroll range below this, in CSS px, is rounding, not a scroller. */
+internal const val MIN_SCROLL_RANGE = 0.5f
+
 internal data class NIScrollContainer(
     val id: String,
     val rect: IslandRect,
@@ -8,10 +13,20 @@ internal data class NIScrollContainer(
     val offsetX: Float,
     val offsetY: Float,
     val scrollPath: List<String> = emptyList(),
-    val viewportFixed: Boolean = false,
     val coordinateSpace: NICoordinateSpace = NICoordinateSpace.DOCUMENT,
     val motionPath: List<String> = emptyList(),
-)
+    val motionOrigins: List<Pair<Float, Float>> = emptyList(),
+    /** How the transforms at and above the scroller draw its content; `rect` is the box it covers. */
+    val linear: NIAffine = NIAffine.IDENTITY,
+) {
+    /** How far, in CSS px on the page, its offset moves its content. */
+    val drawnOffsetX: Float get() = linear.mapX(offsetX, offsetY)
+    val drawnOffsetY: Float get() = linear.mapY(offsetX, offsetY)
+
+    /** How far it scrolls along each axis, in its content's own px. */
+    val scrollRangeX: Float get() = contentWidth - rect.width / hypot(linear.a, linear.b)
+    val scrollRangeY: Float get() = contentHeight - rect.height / hypot(linear.c, linear.d)
+}
 
 internal data class NIScrollOffset(
     val id: String,
@@ -32,10 +47,6 @@ internal sealed interface NIScrollOffsetResult {
 internal class NIInnerScrollState {
     private var containers = emptyMap<String, NIScrollContainer>()
     private var lastSequence = -1L
-    val sequence: Long
-        get() = lastSequence
-    var isSettled = true
-        private set
 
     fun replaceTopology(
         values: List<NIScrollContainer>,
@@ -48,7 +59,6 @@ internal class NIInnerScrollState {
     fun clear() {
         containers = emptyMap()
         lastSequence = -1L
-        isSettled = true
     }
 
     fun container(id: String?): NIScrollContainer? =
@@ -57,7 +67,7 @@ internal class NIInnerScrollState {
     fun scrollableAt(contains: (NIScrollContainer) -> Boolean): NIScrollContainer? =
         containers.values
             .filter {
-                (it.contentWidth - it.rect.width > 0.5f || it.contentHeight - it.rect.height > 0.5f) &&
+                (it.scrollRangeX > MIN_SCROLL_RANGE || it.scrollRangeY > MIN_SCROLL_RANGE) &&
                     contains(it)
             }
             .maxByOrNull { it.scrollPath.size }
@@ -65,29 +75,37 @@ internal class NIInnerScrollState {
     fun scrollports(path: List<String>): List<NIScrollContainer> =
         path.mapNotNull(::scrollport)
 
-    fun scrollport(id: String): NIScrollContainer? {
+    private fun scrollport(id: String): NIScrollContainer? {
         val container = containers[id] ?: return null
         return container.copy(rect = translate(container.rect, container.scrollPath))
     }
 
+    /**
+     * Moves the scrollers to `offsets` of report `sequence`, as `follow` carries the offsets on once
+     * the report is known to apply.
+     */
     fun apply(
         sequence: Long,
         offsets: List<NIScrollOffset>,
-        settled: Boolean = false,
+        follow: (List<NIScrollOffset>) -> List<NIScrollOffset> = { it },
     ): NIScrollOffsetResult {
         if (sequence <= lastSequence) return NIScrollOffsetResult.Stale
-
-        val replacements = HashMap<String, NIScrollContainer>()
         for (offset in offsets) {
-            val current = containers[offset.id]
-                ?: return NIScrollOffsetResult.Invalid(
+            if (offset.id !in containers) {
+                return NIScrollOffsetResult.Invalid(
                     "scroll offsets reference unknown scroll container '${offset.id}'",
                 )
+            }
             if (!offset.x.isFinite() || !offset.y.isFinite()) {
                 return NIScrollOffsetResult.Invalid(
                     "scroll offsets for '${offset.id}' exceed the safe coordinate range",
                 )
             }
+        }
+
+        val replacements = HashMap<String, NIScrollContainer>()
+        for (offset in follow(offsets)) {
+            val current = containers[offset.id] ?: continue
             replacements[offset.id] = current.copy(
                 offsetX = offset.x,
                 offsetY = offset.y,
@@ -98,7 +116,6 @@ internal class NIInnerScrollState {
             containers = containers + replacements
         }
         lastSequence = sequence
-        isSettled = settled
         return NIScrollOffsetResult.Applied
     }
 
@@ -109,10 +126,10 @@ internal class NIInnerScrollState {
         for (offset in offsets) {
             val current = containers[offset.id] ?: continue
             if (!offset.x.isFinite() || !offset.y.isFinite()) continue
-            val maxX = maxOf(current.offsetX, current.contentWidth - current.rect.width, 0f)
-            val maxY = maxOf(current.offsetY, current.contentHeight - current.rect.height, 0f)
-            val x = offset.x.coerceAtMost(maxX)
-            val y = offset.y.coerceAtMost(maxY)
+            val maxX = maxOf(current.offsetX, current.scrollRangeX, 0f)
+            val maxY = maxOf(current.offsetY, current.scrollRangeY, 0f)
+            val x = offset.x.coerceIn(minOf(current.offsetX, 0f), maxX)
+            val y = offset.y.coerceIn(minOf(current.offsetY, 0f), maxY)
             if (x == current.offsetX && y == current.offsetY) continue
             replacements[offset.id] = current.copy(offsetX = x, offsetY = y)
             changed.add(offset.id)
@@ -132,19 +149,52 @@ internal class NIInnerScrollState {
         var offsetY = 0f
         for (id in path) {
             val container = containers[id] ?: continue
-            offsetX += container.offsetX
-            offsetY += container.offsetY
+            offsetX += container.drawnOffsetX
+            offsetY += container.drawnOffsetY
         }
-        // Layout rects are stable content coordinates on the normalized physical axis.
         return rect.copy(
             x = rect.x - offsetX,
             y = rect.y - offsetY,
         )
     }
+}
 
-    fun translate(
-        rect: IslandRect,
-        containerId: String?,
-    ): IslandRect =
-        translate(rect, containerId?.let(::listOf).orEmpty())
+/**
+ * The offsets a report sent against [layoutSeq] may apply to the installed layout; null holds it
+ * for a newer layout. A report against an older layout still moves the scrollers both share.
+ */
+internal fun offsetsForLayout(
+    reported: List<NIScrollOffset>,
+    layoutSeq: Long,
+    installedLayoutSeq: Long,
+    known: (String) -> Boolean,
+): List<NIScrollOffset>? = when {
+    layoutSeq < 0L || layoutSeq == installedLayoutSeq -> reported
+    layoutSeq > installedLayoutSeq -> null
+    else -> reported.filter { known(it.id) }
+}
+
+/** The islands whose box, clips, cutouts or tints move when the scrollers `changedScrollIds` scroll. */
+internal fun islandsAffectedByScrollOffsets(
+    changedScrollIds: Set<String>,
+    components: Map<String, IslandComponent>,
+    cutouts: Map<String, List<NIRegion>>,
+    tints: Map<String, List<NIRegion>>,
+    parentScrollPath: (String) -> List<String>?,
+): Set<String> {
+    if (changedScrollIds.isEmpty()) return emptySet()
+    fun pathDependsOnChangedScroll(path: List<String>): Boolean =
+        path.any { id -> id in changedScrollIds || parentScrollPath(id).orEmpty().any(changedScrollIds::contains) }
+    fun regionDependsOnChangedScroll(region: NIRegion): Boolean =
+        pathDependsOnChangedScroll(region.scrollPath) ||
+            region.sticky?.scroller?.let { id ->
+                id in changedScrollIds || pathDependsOnChangedScroll(parentScrollPath(id).orEmpty())
+            } == true
+
+    return (components.keys + cutouts.keys + tints.keys).filterTo(HashSet()) { id ->
+        pathDependsOnChangedScroll(components[id]?.scrollPath.orEmpty()) ||
+            components[id]?.clips.orEmpty().any(::regionDependsOnChangedScroll) ||
+            cutouts[id].orEmpty().any(::regionDependsOnChangedScroll) ||
+            tints[id].orEmpty().any(::regionDependsOnChangedScroll)
+    }
 }

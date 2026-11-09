@@ -13,15 +13,47 @@ internal data class NIViewRect(
     }
 }
 
-/** Pure CSS-document to Android-view geometry shared by positioning and hit testing. */
+/** A 2D affine map: (x, y) goes to (a x + c y + e, b x + d y + f), as CSS `matrix()` lists it. */
+internal data class NIAffine(
+    val a: Float,
+    val b: Float,
+    val c: Float,
+    val d: Float,
+    val e: Float = 0f,
+    val f: Float = 0f,
+) {
+    fun mapX(x: Float, y: Float): Float = a * x + c * y + e
+
+    fun mapY(x: Float, y: Float): Float = b * x + d * y + f
+
+    /** This map applied after `inner`. */
+    operator fun times(inner: NIAffine): NIAffine =
+        NIAffine(
+            a * inner.a + c * inner.b,
+            b * inner.a + d * inner.b,
+            a * inner.c + c * inner.d,
+            b * inner.c + d * inner.d,
+            mapX(inner.e, inner.f),
+            mapY(inner.e, inner.f),
+        )
+
+    /** The map that undoes this one; null when this one flattens the plane. */
+    fun inverted(): NIAffine? {
+        val determinant = a * d - b * c
+        if (determinant == 0f || !determinant.isFinite()) return null
+        val inverse = NIAffine(d / determinant, -b / determinant, -c / determinant, a / determinant)
+        return inverse.copy(e = -inverse.mapX(e, f), f = -inverse.mapY(e, f))
+    }
+
+    companion object {
+        val IDENTITY = NIAffine(1f, 0f, 0f, 1f)
+
+        fun scale(x: Float, y: Float) = NIAffine(x, 0f, 0f, y)
+    }
+}
+
 internal object NIContainerGeometry {
     fun fittedRadii(rect: IslandRect): NICornerRadii = rect.cornerRadii.fitted(rect.width, rect.height)
-
-    fun cssScale(density: Float, initialWebScale: Float, currentWebScale: Float): Float {
-        val base = initialWebScale.takeIf { it.isFinite() && it > 0f } ?: 1f
-        val current = currentWebScale.takeIf { it.isFinite() && it > 0f } ?: base
-        return density * current / base
-    }
 
     fun scrollportRect(
         container: NIScrollContainer,

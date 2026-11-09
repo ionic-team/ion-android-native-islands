@@ -1,0 +1,30 @@
+package io.ionic.libs.ionnativeislandslib
+
+import org.junit.Assert.assertEquals
+import org.junit.Test
+
+class NativeIslandsLaunchCacheTest {
+    @Test
+    fun `a snapshot keeps its portal and properties`() {
+        val component = IslandComponent(
+            id = "native-island-1",
+            type = "app-preview",
+            rect = IslandRect(24f, 64f, 180f, 180f, NICornerRadii(20f)),
+            interactive = false,
+            active = true,
+            plane = NIHostPlane.OVERLAY,
+            coordinateSpace = NICoordinateSpace.VIEWPORT,
+            opacity = 0.9f,
+            portal = "card:weather",
+        )
+        val snapshot = NativeIslandsLaunchCache.Snapshot(
+            canvasColor = "#10141c",
+            order = listOf("native-island-1"),
+            entries = listOf(
+                NativeIslandsLaunchCache.Entry(component, mapOf("title" to "Weather", "tags" to listOf("a", "b"))),
+            ),
+        )
+        val restored = requireNotNull(NativeIslandsLaunchCache.deserialize(NativeIslandsLaunchCache.serialize(snapshot)))
+        assertEquals(snapshot, restored)
+    }
+}

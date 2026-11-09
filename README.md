@@ -84,6 +84,27 @@ and instance. Events from replaced or disposed components are ignored.
 implementations. Components that own active resources should use those callbacks
 to stop work while backgrounded, offscreen, or disposed.
 
+A component that implements `NativeIslandSurfaceClip` can be registered with
+`register(componentName, accessibility, requiresUnobscuredSurface = true, factory)`.
+The runtime tells it which rect is visible through `setVisibleRect`, and fails it
+with `unsupported_surface` when it is below the WebView or where page content takes
+its touches.
+
+A native host that places components itself, such as a list that recycles cells,
+can make one with `NativeIslandsRegistry.make(componentName, context, activity)`.
+It returns null for an unregistered name, and the caller owns the component's
+lifecycle.
+
+## Launch snapshot
+
+For three seconds after the page's first layout, the runtime saves the islands it
+shows at a fixed place (not transformed, sticky, clipped, or in an inner scroller):
+their type, position, shape, and last properties.
+It stores them in the app's private SharedPreferences
+(`io.ionic.nativeislands.launch_cache_v1`) and shows them at the next launch until
+the page's first layout replaces them. Do not pass properties you would not store on
+disk.
+
 ## Whole-scene effects
 
 Shell integrations can find the rigid native scene that contains the WebView and
@@ -96,10 +117,12 @@ val scene = NativeIslandsScenes.find(webView)
 Move or wrap `scene` for effects such as pull-to-refresh or a whole-page transition.
 Do not move the WebView or individual island hosts separately.
 
-## Errors
+## Capabilities
 
-The session reports `tintAlphaGradient` for vertical alpha gradients on tint regions.
-Protected surfaces are not tinted.
+`reset` reports `heldOffsets`, `tintAlphaGradient` (vertical alpha gradients on tint
+regions; protected surfaces are not tinted), and `motionScale`.
+
+## Errors
 
 Command failures use the codes `invalid_request`, `unknown_command`, `handler_failed`,
 and `internal_error`. A factory failure emits `islandError` for only the affected

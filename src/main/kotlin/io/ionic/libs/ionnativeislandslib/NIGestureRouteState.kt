@@ -6,37 +6,36 @@ internal class NIGestureRouteState<T> {
 
     data class Route<T>(val target: T?, val consume: Boolean)
 
-    var current: T? = null
-        private set
-    private var orphaned = false
+    private sealed interface Owner<out T> {
+        data object None : Owner<Nothing>
+
+        data class Target<T>(val target: T) : Owner<T>
+
+        /** The owner left mid-gesture; the rest of the gesture is swallowed. */
+        data object Detached : Owner<Nothing>
+    }
+
+    private var owner: Owner<T> = Owner.None
 
     fun route(action: Action, downTarget: T? = null): Route<T> {
-        if (action == Action.DOWN) {
-            current = downTarget
-            orphaned = false
-        }
-        val targetForEvent = current
-        val consume = targetForEvent != null || orphaned
-        if (action == Action.UP || action == Action.CANCEL) {
-            current = null
-            orphaned = false
-        }
-        return Route(targetForEvent, consume)
+        if (action == Action.DOWN) owner = downTarget?.let { Owner.Target(it) } ?: Owner.None
+        val current = owner
+        val target = (current as? Owner.Target)?.target
+        if (action == Action.UP || action == Action.CANCEL) owner = Owner.None
+        return Route(target, consume = current != Owner.None)
     }
 
     fun handOff(target: T) {
-        current = target
+        owner = Owner.Target(target)
     }
 
     fun detach(target: T): Boolean {
-        if (current !== target) return false
-        current = null
-        orphaned = true
+        if ((owner as? Owner.Target)?.target !== target) return false
+        owner = Owner.Detached
         return true
     }
 
     fun clear() {
-        current = null
-        orphaned = false
+        owner = Owner.None
     }
 }

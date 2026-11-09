@@ -4,33 +4,30 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 internal object NIGeometryValidation {
-    fun validCoordinate(value: Any?): Boolean =
-        strictNumber(value) != null
-
-    fun validContentExtent(value: Any?): Boolean {
-        val extent = strictNumber(value) ?: return false
-        return extent > 0.0
+    fun validRect(value: JSONObject): Boolean {
+        finiteNumber(value.opt("x")) ?: return false
+        finiteNumber(value.opt("y")) ?: return false
+        val width = finiteNumber(value.opt("w")) ?: return false
+        val height = finiteNumber(value.opt("h")) ?: return false
+        if (value.has("r")) {
+            val radii = value.opt("r") as? JSONArray ?: return false
+            if (radii.length() != 4) return false
+            if ((0 until 4).any { (finiteNumber(radii.opt(it)) ?: -1.0) < 0.0 }) return false
+        }
+        return width > 0.0 && height > 0.0
     }
 
-    fun validRect(value: JSONObject): Boolean {
-        val x = strictNumber(value.opt("x")) ?: return false
-        val y = strictNumber(value.opt("y")) ?: return false
-        val width = strictNumber(value.opt("w")) ?: return false
-        val height = strictNumber(value.opt("h")) ?: return false
-        val radii =
-            if (value.has("r")) {
-                val list = value.opt("r") as? JSONArray ?: return false
-                if (list.length() != 4) return false
-                (0 until 4).map { strictNumber(list.opt(it)) ?: return false }
-            } else {
-                emptyList()
-            }
-
-        return validCoordinate(x) &&
-            validCoordinate(y) &&
-            width > 0.0 &&
-            height > 0.0 &&
-            radii.all { it >= 0.0 }
+    fun transformError(value: Any?): String? {
+        val transform = value as? JSONObject ?: return "transform must be an object"
+        val size = transform.opt("size") as? JSONArray
+        if (size == null || size.length() != 2 || (0 until 2).any { (finiteNumber(size.opt(it)) ?: 0.0) <= 0.0 }) {
+            return "transform has an invalid size"
+        }
+        val matrix = transform.opt("matrix") as? JSONArray
+        if (matrix == null || matrix.length() != 6 || (0 until 6).any { finiteNumber(matrix.opt(it)) == null }) {
+            return "transform has an invalid matrix"
+        }
+        return null
     }
 
     fun stickyError(
@@ -45,7 +42,7 @@ internal object NIGeometryValidation {
             return "sticky has an invalid rect"
         }
         for (name in listOf("top", "right", "bottom", "left")) {
-            if (sticky.has(name) && !validCoordinate(sticky.opt(name))) return "sticky has an invalid $name"
+            if (sticky.has(name) && finiteNumber(sticky.opt(name)) == null) return "sticky has an invalid $name"
         }
         val scroller = sticky.opt("scroller")
         return when {
@@ -55,10 +52,5 @@ internal object NIGeometryValidation {
             scroller != scrollPath.lastOrNull() -> "sticky scroller must be the region's innermost scroller"
             else -> null
         }
-    }
-
-    private fun strictNumber(value: Any?): Double? {
-        val number = value as? Number ?: return null
-        return number.toDouble().takeIf(Double::isFinite)
     }
 }

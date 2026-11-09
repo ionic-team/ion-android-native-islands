@@ -3,82 +3,6 @@ package io.ionic.libs.ionnativeislandslib
 import org.json.JSONArray
 import org.json.JSONObject
 
-internal class NIBridgeSecurityError(
-    val code: String,
-    override val message: String,
-) : Exception(message)
-
-internal class NIBridgeSecurity {
-    companion object {
-        internal fun isValidIdentifier(value: String): Boolean =
-            value.isNotEmpty()
-    }
-
-    fun validateActivation(type: String) {
-        validateToken(type, "native component type")
-    }
-
-    fun validateCommand(
-        island: String,
-        type: String,
-        method: String,
-        params: Map<String, Any?>,
-    ) {
-        validateToken(island, "native component id")
-        validateToken(method, "command")
-        validateActivation(type)
-        if (method != "create" && method != "update") {
-            deny("unknown_command", "'$method' is not a supported native component command")
-        }
-        if (!params.values.all { isJsonValue(it) }) {
-            deny("invalid_request", "command params must be JSON-compatible")
-        }
-    }
-
-    fun validateOperation(
-        operation: String,
-        payload: JSONObject,
-    ) {
-        validateToken(operation, "operation")
-        if (!isJsonValue(payload)) {
-            deny("invalid_request", "operation payload must be JSON-compatible")
-        }
-    }
-
-    private fun validateToken(
-        value: String,
-        kind: String,
-    ) {
-        if (value.isEmpty()) {
-            deny("invalid_request", "malformed $kind")
-        }
-    }
-
-    private fun isJsonValue(value: Any?): Boolean = when (value) {
-        null, JSONObject.NULL -> true
-        is String, is Boolean -> true
-        is Number -> value.toDouble().isFinite()
-        is Map<*, *> ->
-            value.all { (key, child) ->
-                key is String && isJsonValue(child)
-            }
-        is Iterable<*> -> value.all { isJsonValue(it) }
-        is Array<*> -> value.all { isJsonValue(it) }
-        is JSONObject ->
-            value.keys().asSequence().all {
-                isJsonValue(value.opt(it))
-            }
-        is JSONArray ->
-            (0 until value.length()).all {
-                isJsonValue(value.opt(it))
-            }
-        else -> false
-    }
-
-    private fun deny(code: String, message: String): Nothing =
-        throw NIBridgeSecurityError(code, message)
-}
-
 data class NativeIslandsBridgeValidationError(
     val code: String,
     val message: String,
@@ -89,11 +13,15 @@ object NativeIslandsCapabilities {
 
     const val TINT_ALPHA_GRADIENT = "tintAlphaGradient"
 
+    /** The `scale` motion channel, with each path's `motionOrigins`. */
+    const val MOTION_SCALE = "motionScale"
+
     @JvmStatic
     fun sessionCapabilities(): JSONObject =
         JSONObject()
             .put(HELD_OFFSETS, true)
             .put(TINT_ALPHA_GRADIENT, true)
+            .put(MOTION_SCALE, true)
 
     @JvmStatic
     fun layoutAcknowledgement(appliedAt: Double? = null): JSONObject =
@@ -102,8 +30,9 @@ object NativeIslandsCapabilities {
         }
 }
 
+/** Checks the envelope of each bridge operation before the controller unpacks it. */
 object NativeIslandsBridgeValidator {
-    private val security = NIBridgeSecurity()
+    private class Rejection(val code: String, override val message: String) : Exception(message)
 
     @JvmStatic
     fun validateOperation(
@@ -111,11 +40,11 @@ object NativeIslandsBridgeValidator {
         payload: JSONObject,
     ): NativeIslandsBridgeValidationError? =
         validate {
-            security.validateOperation(operation, payload)
+            if (operation.isEmpty()) reject("malformed operation")
+            if (!isJsonValue(payload)) reject("operation payload must be JSON-compatible")
         }
 
-    @JvmStatic
-    fun validateLayoutOperation(
+    internal fun validateLayoutOperation(
         payload: JSONObject,
     ): NativeIslandsBridgeValidationError? =
         validate {
@@ -134,13 +63,7 @@ object NativeIslandsBridgeValidator {
             if (payload.opt("scrollContainers") !is JSONArray) {
                 reject("applyLayout scrollContainers must be an array")
             }
-            if (payload.has("documentRange")) {
-                val documentRange = strictNumber(payload.opt("documentRange"))
-                if (documentRange == null || documentRange < 0.0) {
-                    reject("applyLayout documentRange must be a safe non-negative number")
-                }
-            }
-            if (payload.has("sentAt") && (strictNumber(payload.opt("sentAt")) ?: -1.0) < 0.0) {
+            if (payload.has("sentAt") && (finiteNumber(payload.opt("sentAt")) ?: -1.0) < 0.0) {
                 reject("applyLayout sentAt must be a non-negative number")
             }
             if (payload.has("tints") && payload.opt("tints") !is JSONObject) {
@@ -159,8 +82,7 @@ object NativeIslandsBridgeValidator {
             }
         }
 
-    @JvmStatic
-    fun validateScrollOffsetsOperation(
+    internal fun validateScrollOffsetsOperation(
         payload: JSONObject,
     ): NativeIslandsBridgeValidationError? =
         validate {
@@ -170,9 +92,7 @@ object NativeIslandsBridgeValidator {
             }
             val offsets = payload.opt("offsets") as? JSONArray
                 ?: reject("applyScrollOffsets offsets must be an array")
-            if (payload.has("documentOffsetY") &&
-                !NIGeometryValidation.validCoordinate(strictNumber(payload.opt("documentOffsetY")))
-            ) {
+            if (payload.has("documentOffsetY") && finiteNumber(payload.opt("documentOffsetY")) == null) {
                 reject("applyScrollOffsets documentOffsetY must be a safe coordinate")
             }
             val ids = HashSet<String>()
@@ -180,28 +100,21 @@ object NativeIslandsBridgeValidator {
                 val value = offsets.optJSONObject(index)
                     ?: reject("scroll offset $index must be an object")
                 val id = value.opt("id") as? String
-                    ?: reject("scroll offset $index has an invalid id")
-                if (!validIdentifier(id)) reject("scroll offset $index has an invalid id")
+                if (id == null || !validIdentifier(id)) reject("scroll offset $index has an invalid id")
                 if (!ids.add(id)) reject("duplicate scroll offset id '$id'")
-                val x = strictNumber(value.opt("x"))
-                val y = strictNumber(value.opt("y"))
-                if (
-                    !NIGeometryValidation.validCoordinate(x) ||
-                    !NIGeometryValidation.validCoordinate(y)
-                ) {
+                if (finiteNumber(value.opt("x")) == null || finiteNumber(value.opt("y")) == null) {
                     reject("scroll offset $index has invalid coordinates")
                 }
             }
             if (payload.has("settled") && payload.opt("settled") !is Boolean) {
                 reject("applyScrollOffsets settled must be a boolean")
             }
-            if (payload.has("sentAt") && (strictNumber(payload.opt("sentAt")) ?: -1.0) < 0.0) {
+            if (payload.has("sentAt") && (finiteNumber(payload.opt("sentAt")) ?: -1.0) < 0.0) {
                 reject("applyScrollOffsets sentAt must be a non-negative number")
             }
         }
 
-    @JvmStatic
-    fun validateCommandOperation(
+    internal fun validateCommandOperation(
         payload: JSONObject,
     ): NativeIslandsBridgeValidationError? =
         validate {
@@ -225,28 +138,11 @@ object NativeIslandsBridgeValidator {
             }
         }
 
-    @JvmStatic
-    fun commandInstance(payload: JSONObject): Int? =
+    internal fun commandInstance(payload: JSONObject): Int? =
         strictInteger(payload.opt("instance"))?.takeIf { it in 1..Int.MAX_VALUE.toLong() }?.toInt()
 
-    private fun validate(block: () -> Unit): NativeIslandsBridgeValidationError? =
-        try {
-            block()
-            null
-        } catch (error: NIBridgeSecurityError) {
-            NativeIslandsBridgeValidationError(error.code, error.message)
-        } catch (_: Exception) {
-            NativeIslandsBridgeValidationError(
-                "internal_error",
-                "operation validation failed",
-            )
-        }
-
-    private fun reject(message: String): Nothing =
-        throw NIBridgeSecurityError("invalid_request", message)
-
-    @JvmStatic
-    fun readGenerations(payload: JSONObject, vararg keys: String): List<Long>? {
+    /** The generations named by `keys`: all -1 when none is sent, null when any is invalid or missing. */
+    internal fun readGenerations(payload: JSONObject, vararg keys: String): List<Long>? {
         if (keys.none(payload::has)) return keys.map { -1L }
         return keys.map { key ->
             val sequence = strictInteger(payload.opt(key)) ?: return null
@@ -255,15 +151,55 @@ object NativeIslandsBridgeValidator {
         }
     }
 
+    private fun validate(block: () -> Unit): NativeIslandsBridgeValidationError? =
+        try {
+            block()
+            null
+        } catch (error: Rejection) {
+            NativeIslandsBridgeValidationError(error.code, error.message)
+        } catch (_: Exception) {
+            NativeIslandsBridgeValidationError("internal_error", "operation validation failed")
+        }
+
+    private fun reject(message: String): Nothing = throw Rejection("invalid_request", message)
+
     private fun strictInteger(value: Any?): Long? {
-        val number = strictNumber(value) ?: return null
+        val number = finiteNumber(value) ?: return null
         if (number % 1.0 != 0.0 || number > Long.MAX_VALUE.toDouble()) return null
         return number.toLong()
     }
+}
 
-    private fun strictNumber(value: Any?): Double? =
-        (value as? Number)?.toDouble()?.takeIf(Double::isFinite)
+internal fun validIdentifier(value: String): Boolean = value.isNotEmpty()
 
-    private fun validIdentifier(value: String): Boolean =
-        NIBridgeSecurity.isValidIdentifier(value)
+internal fun finiteNumber(value: Any?): Double? = (value as? Number)?.toDouble()?.takeIf(Double::isFinite)
+
+/** Why a command cannot reach its island; null when it can. */
+internal fun commandError(
+    island: String,
+    type: String,
+    method: String,
+    params: Map<String, Any?>,
+): NativeIslandsBridgeValidationError? {
+    fun invalid(message: String) = NativeIslandsBridgeValidationError("invalid_request", message)
+    return when {
+        island.isEmpty() -> invalid("malformed native component id")
+        method.isEmpty() -> invalid("malformed command")
+        type.isEmpty() -> invalid("malformed native component type")
+        method != "create" && method != "update" ->
+            NativeIslandsBridgeValidationError("unknown_command", "'$method' is not a supported native component command")
+        !params.values.all(::isJsonValue) -> invalid("command params must be JSON-compatible")
+        else -> null
+    }
+}
+
+private fun isJsonValue(value: Any?): Boolean = when (value) {
+    null, JSONObject.NULL, is String, is Boolean -> true
+    is Number -> value.toDouble().isFinite()
+    is Map<*, *> -> value.all { (key, child) -> key is String && isJsonValue(child) }
+    is Iterable<*> -> value.all(::isJsonValue)
+    is Array<*> -> value.all(::isJsonValue)
+    is JSONObject -> value.keys().asSequence().all { isJsonValue(value.opt(it)) }
+    is JSONArray -> (0 until value.length()).all { isJsonValue(value.opt(it)) }
+    else -> false
 }

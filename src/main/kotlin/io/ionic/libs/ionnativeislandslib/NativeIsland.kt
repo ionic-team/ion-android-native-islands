@@ -3,12 +3,7 @@ package io.ionic.libs.ionnativeislandslib
 import android.graphics.Rect
 import android.view.View
 
-/**
- * A native component hosted in a web document.
- *
- * The runtime owns positioning and input routing. Implementations own their view,
- * properties, and resources.
- */
+/** A native component hosted in a web document. The runtime places it and routes its touches. */
 interface NativeIsland {
     val view: View
 
