@@ -152,7 +152,6 @@ internal class NativeIslandsContainer(
 
     /** Takes the planes and every island off the WebView's parent and lets go of the WebView. */
     fun uninstall() {
-        webView?.let(NativeIslandsScenes::unregister)
         fingers.release()
         attachment?.let { current ->
             val observer = current.webView.viewTreeObserver
@@ -605,7 +604,6 @@ internal class NativeIslandsContainer(
             if (webView.parent !is ViewGroup) return null
             val container = NativeIslandsContainer(webView.context, clock)
             container.attach(webView, pageClock, onIslandVisibility)
-            NativeIslandsScenes.register(webView, container)
             return container
         }
     }
