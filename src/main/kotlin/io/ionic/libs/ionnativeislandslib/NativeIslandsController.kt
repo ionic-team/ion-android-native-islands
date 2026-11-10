@@ -78,9 +78,9 @@ class NativeIslandsController(
         }
         if (container != null) return
         val webView = webViewRef.get() ?: return
-        val wrapped = NativeIslandsContainer.wrap(webView, pageClock, frameClock, islands::setViewportVisible) ?: return
-        container = wrapped
-        wrapped.setResumed(hostResumed)
+        val installed = NativeIslandsContainer.install(webView, pageClock, frameClock, islands::setViewportVisible) ?: return
+        container = installed
+        installed.setResumed(hostResumed)
         loadLaunchSnapshot()
     }
 
@@ -216,7 +216,7 @@ class NativeIslandsController(
             complete(NativeIslandsCapabilities.layoutAcknowledgement())
             return
         }
-        if (layout.components.any { it.active } && container?.wraps(webViewRef.get()) != true) {
+        if (layout.components.any { it.active } && container?.isBeside(webViewRef.get()) != true) {
             failure(
                 "internal_error",
                 "Native Islands could not install its native host because the WebView is not attached.",
@@ -338,7 +338,7 @@ class NativeIslandsController(
         disposed = true
         islands.destroyAll()
         clearScrollSession()
-        container?.unwrap()
+        container?.uninstall()
         container = null
     }
 

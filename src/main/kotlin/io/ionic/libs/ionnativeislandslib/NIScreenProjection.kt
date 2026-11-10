@@ -27,7 +27,7 @@ internal class NIScreenProjection(
     val scale: Float,
     private val rootScrollX: Float,
     private val documentY: Float,
-    /** The container's size in screen px: the scrollport of what sticks to the document. */
+    /** The WebView's size in screen px: the scrollport of what sticks to the document. */
     private val viewportWidth: Float,
     private val viewportHeight: Float,
     private val scrollers: NIInnerScrollState,
@@ -35,6 +35,9 @@ internal class NIScreenProjection(
     /** The page time motions are drawn at; null before the page clock is known. */
     private val time: Double?,
 ) {
+    /** The WebView's own box on screen. */
+    val viewport get() = NIViewRect(0f, 0f, viewportWidth, viewportHeight)
+
     /** `moved`, a rect as its motions draw it now, scrolled onto the screen. */
     private fun screenRect(
         moved: IslandRect,

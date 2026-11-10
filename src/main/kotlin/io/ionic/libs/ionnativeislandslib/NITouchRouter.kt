@@ -115,13 +115,17 @@ internal class NITouchRouter(
     }
 
     private fun forward(target: View, page: View?, event: MotionEvent) {
-        if (target === page) onPageEvent(event)
         val copy = MotionEvent.obtain(event)
-        // Into the target's own points: its layout position, then its move, scale and turn undone.
-        copy.offsetLocation(-target.left.toFloat(), -target.top.toFloat())
-        if (!target.matrix.isIdentity) {
-            val inverse = Matrix()
-            if (target.matrix.invert(inverse)) copy.transform(inverse)
+        if (target === page) {
+            // The planes lie on the WebView, so their points are already the page's.
+            onPageEvent(event)
+        } else {
+            // Into the island's own points: its place on the plane, then its move, scale and turn undone.
+            copy.offsetLocation(-target.left.toFloat(), -target.top.toFloat())
+            if (!target.matrix.isIdentity) {
+                val inverse = Matrix()
+                if (target.matrix.invert(inverse)) copy.transform(inverse)
+            }
         }
         lastRouted?.recycle()
         lastRouted = MotionEvent.obtain(copy)

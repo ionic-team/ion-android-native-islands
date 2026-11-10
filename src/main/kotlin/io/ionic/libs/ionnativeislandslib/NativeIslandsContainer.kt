@@ -3,6 +3,8 @@ package io.ionic.libs.ionnativeislandslib
 import android.annotation.SuppressLint
 import android.content.Context
 import android.graphics.Color
+import android.graphics.Rect
+import android.graphics.drawable.ColorDrawable
 import android.graphics.drawable.Drawable
 import android.view.MotionEvent
 import android.view.View
@@ -22,17 +24,18 @@ import kotlin.math.roundToInt
 private const val UNDERLAY_BLEED_PX = 2
 
 /**
- * Wraps the WebView and keeps each island's native view under or over it where the page lays the
- * island out, through the page's scroll, zoom and motions; routes touches between them.
+ * Keeps each island's native view under or over the WebView where the page lays the island out,
+ * through the page's scroll, zoom and motions, and routes touches between them. This view is the
+ * plane just above the WebView in its parent and [underlay] the one just below, both laid over it.
  */
-// Made only by [wrap], never inflated.
+// Made only by [install], never inflated.
 @SuppressLint("ViewConstructor")
 internal class NativeIslandsContainer(
     context: Context,
     /** The time every placement in a frame is made for. */
     private val clock: NIFrameClock,
 ) : FrameLayout(context), NIIslandStage {
-    /** The WebView this container wraps, and what goes back to it when the container lets go. */
+    /** The WebView the planes sit beside, and what goes back to it when they leave. */
     private class Attachment(
         val webView: WebView,
         val pageClock: NIPageClock,
@@ -42,12 +45,24 @@ internal class NativeIslandsContainer(
         val preDraw: ViewTreeObserver.OnPreDrawListener,
     )
 
+    /** The plane under the WebView. An island a gesture starts on keeps it, as it does on this plane. */
+    private inner class Underlay : FrameLayout(context) {
+        override fun requestDisallowInterceptTouchEvent(disallowIntercept: Boolean) {
+            if (disallowIntercept) touches.claim()
+            super.requestDisallowInterceptTouchEvent(disallowIntercept)
+        }
+    }
+
+    private val underlay = Underlay()
+
     /** The page scroll and zoom the islands were last placed for. */
-    private class Viewport(val scrollX: Int, val scrollY: Int, val webScale: Float)
+    private class Viewport(val width: Int, val height: Int, val scrollX: Int, val scrollY: Int, val webScale: Float)
 
     private var attachment: Attachment? = null
     private val webView: WebView? get() = attachment?.webView
     private var placedFor: Viewport? = null
+    /** Whether the WebView's background is cleared for islands under it. */
+    private var compositing = false
 
     private val hosts = LinkedHashMap<String, NativeIslandHost>()
 
@@ -81,29 +96,18 @@ internal class NativeIslandsContainer(
     /** The newest layout generation applied; -1 before one, or when layouts carry none. */
     val installedLayoutSeq: Long get() = layout.layoutSeq
 
-    override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
-        super.onMeasure(widthMeasureSpec, heightMeasureSpec)
-        webView?.measure(
-            MeasureSpec.makeMeasureSpec(measuredWidth - paddingLeft - paddingRight, MeasureSpec.EXACTLY),
-            MeasureSpec.makeMeasureSpec(measuredHeight - paddingTop - paddingBottom, MeasureSpec.EXACTLY),
-        )
-    }
-
-    override fun onLayout(changed: Boolean, left: Int, top: Int, right: Int, bottom: Int) {
-        super.onLayout(changed, left, top, right, bottom)
-        webView?.layout(paddingLeft, paddingTop, width - paddingRight, height - paddingBottom)
-    }
-
-    /** Whether this container is on screen around `webView`. */
-    fun wraps(webView: WebView?): Boolean = parent != null && webView?.parent === this
+    /** Whether the planes are on screen beside `webView`. */
+    fun isBeside(webView: WebView?): Boolean = webView != null && parent != null && parent === webView.parent
 
     private fun attach(webView: WebView, pageClock: NIPageClock, onIslandVisibility: (String, Boolean) -> Unit) {
         val preDraw = ViewTreeObserver.OnPreDrawListener {
+            keepBeside(webView)
+            alignWith(webView)
             if (viewportChanged(webView)) repositionAll(webView)
             true
         }
         attachment = Attachment(webView, pageClock, onIslandVisibility, webView.background, currentWebScale(webView), preDraw)
-        restoreContainerBackground()
+        keepBeside(webView)
         webView.viewTreeObserver.addOnPreDrawListener(preDraw)
         ViewCompat.setOnApplyWindowInsetsListener(this) { _, insets ->
             val system = insets.getInsets(WindowInsetsCompat.Type.systemGestures())
@@ -118,13 +122,37 @@ internal class NativeIslandsContainer(
         ViewCompat.requestApplyInsets(this)
     }
 
-    /** Puts the WebView back where the container was and lets go of it and every island. */
-    fun unwrap() {
-        val webView = webView
-        val parent = parent as? ViewGroup
-        val index = parent?.indexOfChild(this) ?: -1
-        val layoutParams = layoutParams
-        if (webView != null) NativeIslandsScenes.unregister(webView)
+    /** Puts the planes just under and just over the WebView in its parent, again if something moved them. */
+    private fun keepBeside(webView: WebView) {
+        val parent = webView.parent as? ViewGroup ?: return
+        val index = parent.indexOfChild(webView)
+        if (underlay.parent === parent && this.parent === parent &&
+            parent.indexOfChild(underlay) == index - 1 && parent.indexOfChild(this) == index + 1
+        ) {
+            return
+        }
+        (underlay.parent as? ViewGroup)?.removeView(underlay)
+        (this.parent as? ViewGroup)?.removeView(this)
+        val fill = ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
+        parent.addView(underlay, parent.indexOfChild(webView), fill)
+        parent.addView(this, parent.indexOfChild(webView) + 1, ViewGroup.LayoutParams(fill))
+    }
+
+    /** Moves both planes onto the WebView and clips them to it. */
+    private fun alignWith(webView: WebView) {
+        for (plane in arrayOf(this, underlay)) {
+            plane.translationX = webView.left + webView.translationX - plane.left
+            plane.translationY = webView.top + webView.translationY - plane.top
+            val clip = plane.clipBounds
+            if (clip == null || clip.right != webView.width || clip.bottom != webView.height) {
+                plane.clipBounds = Rect(0, 0, webView.width, webView.height)
+            }
+        }
+    }
+
+    /** Takes the planes and every island off the WebView's parent and lets go of the WebView. */
+    fun uninstall() {
+        webView?.let(NativeIslandsScenes::unregister)
         fingers.release()
         attachment?.let { current ->
             val observer = current.webView.viewTreeObserver
@@ -135,12 +163,9 @@ internal class NativeIslandsContainer(
         ViewCompat.setOnApplyWindowInsetsListener(this, null)
         removeAllIslands()
         touches.clear()
-        background = null
-        if (parent != null && webView != null && webView.parent === this) {
-            removeView(webView)
-            parent.removeView(this)
-            parent.addView(webView, index.coerceAtLeast(0).coerceAtMost(parent.childCount), layoutParams)
-        }
+        underlay.background = null
+        (underlay.parent as? ViewGroup)?.removeView(underlay)
+        (parent as? ViewGroup)?.removeView(this)
     }
 
     override val viewContext: Context get() = context
@@ -165,7 +190,7 @@ internal class NativeIslandsContainer(
     override fun removeIsland(id: String) {
         hosts.remove(id)?.let { host ->
             touches.detach(host)
-            removeView(host)
+            (host.parent as? ViewGroup)?.removeView(host)
         }
         forget(id)
     }
@@ -177,10 +202,9 @@ internal class NativeIslandsContainer(
     }
 
     override fun removeAllIslands() {
-        restoreContainerBackground()
         for (host in hosts.values.toList()) {
             touches.detach(host)
-            removeView(host)
+            (host.parent as? ViewGroup)?.removeView(host)
         }
         hosts.clear()
         visibleIds.clear()
@@ -214,8 +238,6 @@ internal class NativeIslandsContainer(
     fun applyLedger(next: NILayout) {
         if (!acceptsLayout(next.layoutSeq)) return
         install(next)
-        val canvas = next.canvasArgb
-        if (canvas == null) restoreContainerBackground() else setBackgroundColor(canvas)
         scrollers.replaceTopology(next.scrollContainers, next.offsetSeq)
         if (next.scrollContainers.isEmpty()) bridgeDocumentOffsetY = null
         for ((id, host) in hosts) {
@@ -226,7 +248,7 @@ internal class NativeIslandsContainer(
         applyOrder()
         webView?.let(::repositionAll)
         followMotions()
-        composite(next.components.any { it.active })
+        composite(next.components.any { it.active && it.plane == NIHostPlane.UNDERLAY })
     }
 
     /** Lays `component`'s island out at its own size and shape for `rect`; [place] puts it on screen. */
@@ -244,12 +266,19 @@ internal class NativeIslandsContainer(
         )
     }
 
+    /** Puts each island on its plane, in the page's paint order. */
     private fun applyOrder() {
-        fun hostsOn(plane: NIHostPlane) = layout.order.filter { components[it]?.plane == plane }.mapNotNull(hosts::get)
-        val front = hostsOn(NIHostPlane.UNDERLAY) + listOfNotNull(webView) + hostsOn(NIHostPlane.OVERLAY)
-        val start = childCount - front.size
-        if (start >= 0 && front.indices.all { getChildAt(start + it) === front[it] }) return
-        for (child in front) bringChildToFront(child)
+        for ((plane, view) in listOf(NIHostPlane.UNDERLAY to underlay, NIHostPlane.OVERLAY to this)) {
+            val front = layout.order.filter { components[it]?.plane == plane }.mapNotNull(hosts::get)
+            for (host in front) {
+                if (host.parent === view) continue
+                (host.parent as? ViewGroup)?.removeView(host)
+                view.addView(host, LayoutParams(host.layoutParams))
+            }
+            val start = view.childCount - front.size
+            if (start >= 0 && front.indices.all { view.getChildAt(start + it) === front[it] }) continue
+            for (host in front) view.bringChildToFront(host)
+        }
     }
 
     /** The motions that still run after `frameTimeNanos`. */
@@ -335,18 +364,23 @@ internal class NativeIslandsContainer(
         repositionHosts(affected, projection(view))
     }
 
-    /** Clears the WebView's background while it composites islands under it, and restores it after. */
+    /**
+     * Clears the WebView's background while islands under it show through, and fills the underlay
+     * with what the WebView drew under the page. Otherwise the opaque WebView hides the underlay.
+     */
     private fun composite(active: Boolean) {
         val current = attachment ?: return
-        if (active) {
-            current.webView.setBackgroundColor(Color.TRANSPARENT)
-        } else {
-            current.webView.background = current.originalBackground?.constantState?.newDrawable(resources)?.mutate()
+        val original = { current.originalBackground?.constantState?.newDrawable(resources)?.mutate() }
+        if (active != compositing) {
+            compositing = active
+            if (active) current.webView.setBackgroundColor(Color.TRANSPARENT) else current.webView.background = original()
         }
-    }
-
-    private fun restoreContainerBackground() {
-        background = attachment?.originalBackground?.constantState?.newDrawable(resources)?.mutate()
+        val canvas = layout.canvasArgb
+        underlay.background = when {
+            !active -> null
+            canvas != null -> ColorDrawable(canvas)
+            else -> original()
+        }
     }
 
     @Suppress("DEPRECATION")
@@ -357,7 +391,9 @@ internal class NativeIslandsContainer(
 
     private fun viewportChanged(view: WebView): Boolean {
         val placed = placedFor ?: return true
-        return view.scrollX != placed.scrollX ||
+        return view.width != placed.width ||
+            view.height != placed.height ||
+            view.scrollX != placed.scrollX ||
             view.scrollY != placed.scrollY ||
             abs(currentWebScale(view) - placed.webScale) > 0.0001f
     }
@@ -368,15 +404,15 @@ internal class NativeIslandsContainer(
             scale = cssScale(view),
             rootScrollX = view.scrollX.toFloat(),
             documentY = view.scrollY.toFloat(),
-            viewportWidth = width.toFloat(),
-            viewportHeight = height.toFloat(),
+            viewportWidth = view.width.toFloat(),
+            viewportHeight = view.height.toFloat(),
             scrollers = scrollers,
             motions = layout.motions,
             time = pageTime(frameTimeNanos),
         )
 
     private fun repositionAll(view: WebView, frameTimeNanos: Long = clock.now()) {
-        placedFor = Viewport(view.scrollX, view.scrollY, currentWebScale(view))
+        placedFor = Viewport(view.width, view.height, view.scrollX, view.scrollY, currentWebScale(view))
         repositionHosts(hosts.keys, projection(view, frameTimeNanos))
     }
 
@@ -432,7 +468,7 @@ internal class NativeIslandsContainer(
             },
             scrollports = NIVisualCutoutGeometry.localize(left, top, projection.scrollports(component.scrollPath)) +
                 component.clips.map { projection.region(it).asCutout(left, top) },
-            viewport = NIVisualCutoutGeometry.localizeOne(left, top, NIViewRect(0f, 0f, width.toFloat(), height.toFloat())),
+            viewport = NIVisualCutoutGeometry.localizeOne(left, top, projection.viewport),
         )
     }
 
@@ -450,7 +486,7 @@ internal class NativeIslandsContainer(
 
     private fun notifyVisibility(ids: Iterable<String>, projection: NIScreenProjection) {
         val onIslandVisibility = attachment?.onIslandVisibility ?: return
-        val margin = height * 0.5f
+        val margin = projection.viewport.bottom * 0.5f
         for (id in ids) {
             val host = hosts[id] ?: continue
             val component = components[id]
@@ -469,12 +505,21 @@ internal class NativeIslandsContainer(
         for (scrollport in projection.scrollports(component.scrollPath)) {
             visible = NIContainerGeometry.intersection(visible, scrollport) ?: return false
         }
-        return visible.right > -margin && visible.left < width + margin &&
-            visible.bottom > -margin && visible.top < height + margin
+        val screen = projection.viewport
+        return visible.right > -margin && visible.left < screen.right + margin &&
+            visible.bottom > -margin && visible.top < screen.bottom + margin
     }
 
-    override fun dispatchTouchEvent(event: MotionEvent): Boolean =
-        touches.dispatch(event, webView) { islandAt(event) } || super.dispatchTouchEvent(event)
+    // A gesture over the WebView goes to the island it lands on or to the page; with no island, past this plane.
+    override fun dispatchTouchEvent(event: MotionEvent): Boolean {
+        val view = webView ?: return false
+        if (event.actionMasked == MotionEvent.ACTION_DOWN &&
+            (hosts.isEmpty() || event.x < 0f || event.y < 0f || event.x >= view.width || event.y >= view.height)
+        ) {
+            return false
+        }
+        return touches.dispatch(event, view) { islandAt(event) }
+    }
 
     override fun requestDisallowInterceptTouchEvent(disallowIntercept: Boolean) {
         if (disallowIntercept) touches.claim()
@@ -507,19 +552,19 @@ internal class NativeIslandsContainer(
             host = hosts.getValue(id),
             scrollsX = containers.any { it.scrollRangeX > MIN_SCROLL_RANGE },
             scrollsY = documentScrolls || containers.any { it.scrollRangeY > MIN_SCROLL_RANGE },
-            edge = localSystemGestureInsets().swipeAxes(event.x, event.y, width.toFloat(), height.toFloat()),
+            edge = localSystemGestureInsets(view).swipeAxes(event.x, event.y, view.width.toFloat(), view.height.toFloat()),
         )
     }
 
-    private fun localSystemGestureInsets(): NISystemGestureInsets {
+    private fun localSystemGestureInsets(view: WebView): NISystemGestureInsets {
         val origin = IntArray(2)
-        getLocationInWindow(origin)
+        view.getLocationInWindow(origin)
         val window = rootView
         return systemGestureInsets.within(
             left = origin[0].toFloat(),
             top = origin[1].toFloat(),
-            right = (origin[0] + width).toFloat(),
-            bottom = (origin[1] + height).toFloat(),
+            right = (origin[0] + view.width).toFloat(),
+            bottom = (origin[1] + view.height).toFloat(),
             windowWidth = window.width.toFloat(),
             windowHeight = window.height.toFloat(),
         )
@@ -550,24 +595,15 @@ internal class NativeIslandsContainer(
     }
 
     companion object {
-        /** Puts a new container in `webView`'s place around it; null while the WebView has no parent. */
-        fun wrap(
+        /** Puts the island planes beside `webView`; null while the WebView has no parent. */
+        fun install(
             webView: WebView,
             pageClock: NIPageClock,
             clock: NIFrameClock,
             onIslandVisibility: (id: String, visible: Boolean) -> Unit,
         ): NativeIslandsContainer? {
-            val parent = webView.parent as? ViewGroup ?: return null
+            if (webView.parent !is ViewGroup) return null
             val container = NativeIslandsContainer(webView.context, clock)
-            val index = parent.indexOfChild(webView)
-            val layoutParams = webView.layoutParams
-            parent.removeView(webView)
-            container.addView(
-                webView,
-                layoutParams as? FrameLayout.LayoutParams
-                    ?: FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT),
-            )
-            parent.addView(container, index, layoutParams)
             container.attach(webView, pageClock, onIslandVisibility)
             NativeIslandsScenes.register(webView, container)
             return container
