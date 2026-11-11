@@ -517,7 +517,7 @@ internal class NativeIslandsContainer(
         ) {
             return false
         }
-        return touches.dispatch(event, view) { islandAt(event) }
+        return touches.dispatch(event, view) { islandsAt(event) }
     }
 
     override fun requestDisallowInterceptTouchEvent(disallowIntercept: Boolean) {
@@ -539,20 +539,21 @@ internal class NativeIslandsContainer(
         return scrollers.scrollableAt { projection.scroller(it).contains(x, y) }?.id
     }
 
-    /** The island a touch going down as `event` lands on, and how the page scrolls under it. */
-    private fun islandAt(event: MotionEvent): NIIslandTouch? {
-        val view = webView ?: return null
-        val id = pickTarget(event.x, event.y, projection(view)) ?: return null
-        val component = components.getValue(id)
-        val containers = scrollers.scrollports(component.scrollPath)
-        val documentScrolls = component.coordinateSpace != NICoordinateSpace.VIEWPORT &&
-            (view.canScrollVertically(1) || view.canScrollVertically(-1))
-        return NIIslandTouch(
-            host = hosts.getValue(id),
-            scrollsX = containers.any { it.scrollRangeX > MIN_SCROLL_RANGE },
-            scrollsY = documentScrolls || containers.any { it.scrollRangeY > MIN_SCROLL_RANGE },
-            edge = localSystemGestureInsets(view).swipeAxes(event.x, event.y, view.width.toFloat(), view.height.toFloat()),
-        )
+    /** The islands a touch going down as `event` can land on, topmost first, and how the page scrolls under each. */
+    private fun islandsAt(event: MotionEvent): Sequence<NIIslandTouch> {
+        val view = webView ?: return emptySequence()
+        return targetsAt(event.x, event.y, projection(view)).map { id ->
+            val component = components.getValue(id)
+            val containers = scrollers.scrollports(component.scrollPath)
+            val documentScrolls = component.coordinateSpace != NICoordinateSpace.VIEWPORT &&
+                (view.canScrollVertically(1) || view.canScrollVertically(-1))
+            NIIslandTouch(
+                host = hosts.getValue(id),
+                scrollsX = containers.any { it.scrollRangeX > MIN_SCROLL_RANGE },
+                scrollsY = documentScrolls || containers.any { it.scrollRangeY > MIN_SCROLL_RANGE },
+                edge = localSystemGestureInsets(view).swipeAxes(event.x, event.y, view.width.toFloat(), view.height.toFloat()),
+            )
+        }
     }
 
     private fun localSystemGestureInsets(view: WebView): NISystemGestureInsets {
@@ -569,8 +570,11 @@ internal class NativeIslandsContainer(
         )
     }
 
-    /** The island a touch at (x, y) goes to: the topmost one under it, when interactive there. */
-    private fun pickTarget(x: Float, y: Float, projection: NIScreenProjection): String? {
+    /**
+     * The islands under (x, y), topmost first, down to the first that is not interactive there: a
+     * touch one of them declines goes to the next.
+     */
+    private fun targetsAt(x: Float, y: Float, projection: NIScreenProjection): Sequence<String> = sequence {
         for (id in layout.order.asReversed()) {
             val host = hosts[id] ?: continue
             val component = components[id] ?: continue
@@ -584,13 +588,12 @@ internal class NativeIslandsContainer(
             ) {
                 continue
             }
-            if (!component.interactive) return null
             val excluded = layout.exclusions[id].orEmpty().any { region ->
                 !projection.fadedOut(region.motionPath) && projection.region(region).covers(x, y)
             }
-            return id.takeUnless { excluded }
+            if (!component.interactive || excluded) return@sequence
+            yield(id)
         }
-        return null
     }
 
     companion object {

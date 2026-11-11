@@ -33,10 +33,11 @@ internal class NITouchRouter(
     private var lastRouted: MotionEvent? = null
 
     /**
-     * Delivers `event` to its gesture's owner; false when nothing owns it. `islandAt` names the
-     * island a gesture goes down on; the page takes the rest.
+     * Delivers `event` to its gesture's owner; false when nothing owns it. `islandsAt` names the
+     * islands a gesture can go down on, topmost first: the first that takes it owns the gesture, and
+     * the page takes it when none does.
      */
-    fun dispatch(event: MotionEvent, page: View?, islandAt: () -> NIIslandTouch?): Boolean {
+    fun dispatch(event: MotionEvent, page: View?, islandsAt: () -> Sequence<NIIslandTouch>): Boolean {
         val action = when (event.actionMasked) {
             MotionEvent.ACTION_DOWN -> NIGestureRouteState.Action.DOWN
             MotionEvent.ACTION_POINTER_DOWN -> NIGestureRouteState.Action.POINTER_DOWN
@@ -45,14 +46,21 @@ internal class NITouchRouter(
             MotionEvent.ACTION_CANCEL -> NIGestureRouteState.Action.CANCEL
             else -> NIGestureRouteState.Action.MOVE
         }
-        var downTarget: View? = null
         if (action == NIGestureRouteState.Action.DOWN) {
-            val island = islandAt()
-            downTarget = island?.host ?: page
             gesture?.down?.recycle()
-            gesture = island?.let { Gesture(it, MotionEvent.obtain(event)) }
+            gesture = null
+            // One that declines the touch (beside its own controls, say) passes it on.
+            val island = islandsAt().firstOrNull { forward(it.host, page, event) }
+            route.route(action, island?.host ?: page)
+            if (island != null) {
+                gesture = Gesture(island, MotionEvent.obtain(event))
+                return true
+            }
+            if (page == null) return false
+            forward(page, page, event)
+            return true
         }
-        val routed = route.route(action, downTarget)
+        val routed = route.route(action)
         val target = routed.target ?: return routed.consume
         if (event.actionMasked == MotionEvent.ACTION_MOVE && page != null && handOff(target, page, event)) return true
         forward(target, page, event)
@@ -114,7 +122,8 @@ internal class NITouchRouter(
         return true
     }
 
-    private fun forward(target: View, page: View?, event: MotionEvent) {
+    /** Whether `target` took the event. */
+    private fun forward(target: View, page: View?, event: MotionEvent): Boolean {
         val copy = MotionEvent.obtain(event)
         if (target === page) {
             // The planes lie on the WebView, so their points are already the page's.
@@ -129,8 +138,9 @@ internal class NITouchRouter(
         }
         lastRouted?.recycle()
         lastRouted = MotionEvent.obtain(copy)
-        target.dispatchTouchEvent(copy)
+        val taken = target.dispatchTouchEvent(copy)
         copy.recycle()
+        return taken
     }
 
     private fun sendCancel(target: View) {
