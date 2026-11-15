@@ -34,6 +34,8 @@ internal class NativeIslandsContainer(
     context: Context,
     /** The time every placement in a frame is made for. */
     private val clock: NIFrameClock,
+    /** Where the page's samples put each inner scroller. */
+    private val scrollFollow: NIScrollFollow,
 ) : FrameLayout(context), NIIslandStage {
     /** The WebView the planes sit beside, and what goes back to it when they leave. */
     private class Attachment(
@@ -76,8 +78,18 @@ internal class NativeIslandsContainer(
     private val density = resources.displayMetrics.density
 
     private val fingers = NIFingerTracker()
+    private val fingerScroll = NIFingerScroll(
+        context,
+        clock,
+        scrollFollow,
+        pageTime = ::pageTime,
+        cssScale = { webView?.let(::cssScale) },
+        scroller = { id -> scrollers.container(id) },
+        place = { offset -> stepScrollOffsets(listOf(offset)) },
+    )
     private val touches = NITouchRouter(ViewConfiguration.get(context).scaledTouchSlop.toFloat()) { event ->
         fingers.trackFinger(event, ::scrollerAt)
+        fingerScroll.touch(event, ::scrollerAt)
     }
     /** Whether the host app is in the foreground; the page's motions are not followed while it is not. */
     private var resumed = true
@@ -153,6 +165,7 @@ internal class NativeIslandsContainer(
     /** Takes the planes and every island off the WebView's parent and lets go of the WebView. */
     fun uninstall() {
         fingers.release()
+        fingerScroll.stop()
         attachment?.let { current ->
             val observer = current.webView.viewTreeObserver
             if (observer.isAlive) observer.removeOnPreDrawListener(current.preDraw)
@@ -209,6 +222,7 @@ internal class NativeIslandsContainer(
         visibleIds.clear()
         install(NILayout.EMPTY)
         motionFrames.cancel()
+        fingerScroll.stop()
         scrollers.clear()
         bridgeDocumentOffsetY = null
         composite(false)
@@ -239,6 +253,7 @@ internal class NativeIslandsContainer(
         install(next)
         scrollers.replaceTopology(next.scrollContainers, next.offsetSeq)
         if (next.scrollContainers.isEmpty()) bridgeDocumentOffsetY = null
+        fingerScroll.laidOut()?.let { scrollers.step(listOf(it)) }
         for ((id, host) in hosts) {
             val component = components[id]
             val rect = component?.shownRect
@@ -332,7 +347,7 @@ internal class NativeIslandsContainer(
         val globalChange =
             (documentOffsetY != null && bridgeDocumentOffsetY != documentOffsetY) || (view != null && viewportChanged(view))
         val result = scrollers.apply(report.sequence, offsets) { admitted ->
-            follow(admitted).also { followed ->
+            follow(admitted).also { fingerScroll.check(report) }.map(fingerScroll::shown).also { followed ->
                 changedScrollIds = followed.mapNotNullTo(HashSet()) { offset ->
                     scrollers.container(offset.id)?.takeIf { it.offsetX != offset.x || it.offsetY != offset.y }?.id
                 }
@@ -352,7 +367,7 @@ internal class NativeIslandsContainer(
 
     fun stepScrollOffsets(offsets: List<NIScrollOffset>) {
         val view = webView ?: return
-        val changedScrollIds = scrollers.step(offsets)
+        val changedScrollIds = scrollers.step(offsets.map(fingerScroll::shown))
         if (changedScrollIds.isNotEmpty()) repositionScrollAffected(changedScrollIds, view)
     }
 
@@ -602,10 +617,11 @@ internal class NativeIslandsContainer(
             webView: WebView,
             pageClock: NIPageClock,
             clock: NIFrameClock,
+            scrollFollow: NIScrollFollow,
             onIslandVisibility: (id: String, visible: Boolean) -> Unit,
         ): NativeIslandsContainer? {
             if (webView.parent !is ViewGroup) return null
-            val container = NativeIslandsContainer(webView.context, clock)
+            val container = NativeIslandsContainer(webView.context, clock, scrollFollow)
             container.attach(webView, pageClock, onIslandVisibility)
             return container
         }

@@ -69,6 +69,18 @@ internal class NIScrollFollow(
         return followed
     }
 
+    /** Where the samples put scroller `id` at `nowNanos`; null when none has arrived. */
+    fun projected(id: String, nowNanos: Long): NIScrollOffset? {
+        val now = pageClock.pageTime(nowNanos) ?: return null
+        return projectScrollOffsets(now, motions, ends, listOf(id)).firstOrNull()
+    }
+
+    /** Whether the samples still carry scroller `id` on at `nowNanos`. */
+    fun moving(id: String, nowNanos: Long): Boolean {
+        val now = pageClock.pageTime(nowNanos) ?: return false
+        return motions[id]?.let { projects(it, now) } == true
+    }
+
     fun clear() {
         motions.clear()
         frames.cancel()

@@ -56,4 +56,6 @@ internal object NITrace {
     ) = marker { "NI.held#$sequence@$installedLayoutSeq" }
 
     fun layoutInstalled(layoutSeq: Long) = marker { "NI.layout#$layoutSeq=installed" }
+
+    fun fingerDrag(message: () -> String) = marker { "NI.fingerDrag ${message()}" }
 }

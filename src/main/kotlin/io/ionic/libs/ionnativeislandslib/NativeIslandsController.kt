@@ -78,7 +78,7 @@ class NativeIslandsController(
         }
         if (container != null) return
         val webView = webViewRef.get() ?: return
-        val installed = NativeIslandsContainer.install(webView, pageClock, frameClock, islands::setViewportVisible) ?: return
+        val installed = NativeIslandsContainer.install(webView, pageClock, frameClock, scrollFollow, islands::setViewportVisible) ?: return
         container = installed
         installed.setResumed(hostResumed)
         loadLaunchSnapshot()
