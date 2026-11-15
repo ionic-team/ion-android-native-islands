@@ -58,5 +58,9 @@
   },
   "exclusions": {
     "island": []
+  },
+  "documentScrollRange": {
+    "x": 0,
+    "y": 1200
   }
 }

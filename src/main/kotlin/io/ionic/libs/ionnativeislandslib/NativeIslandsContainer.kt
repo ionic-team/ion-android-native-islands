@@ -58,11 +58,12 @@ internal class NativeIslandsContainer(
     private val underlay = Underlay()
 
     /** The page scroll and zoom the islands were last placed for. */
-    private class Viewport(val width: Int, val height: Int, val scrollX: Int, val scrollY: Int, val webScale: Float)
+    private class Viewport(val width: Int, val height: Int, val scrollX: Float, val scrollY: Float, val webScale: Float)
 
     private var attachment: Attachment? = null
     private val webView: WebView? get() = attachment?.webView
     private var placedFor: Viewport? = null
+    private val documentScroll = NIDocumentScroll()
     /** Whether the WebView's background is cleared for islands under it. */
     private var compositing = false
 
@@ -225,6 +226,7 @@ internal class NativeIslandsContainer(
         fingerScroll.stop()
         scrollers.clear()
         bridgeDocumentOffsetY = null
+        documentScroll.update(null)
         composite(false)
     }
 
@@ -251,6 +253,7 @@ internal class NativeIslandsContainer(
     fun applyLedger(next: NILayout) {
         if (!acceptsLayout(next.layoutSeq)) return
         install(next)
+        documentScroll.update(next.documentScrollRange)
         scrollers.replaceTopology(next.scrollContainers, next.offsetSeq)
         if (next.scrollContainers.isEmpty()) bridgeDocumentOffsetY = null
         fingerScroll.laidOut()?.let { scrollers.step(listOf(it)) }
@@ -344,8 +347,6 @@ internal class NativeIslandsContainer(
         if (offsets.isEmpty() && reported.isNotEmpty()) return NIScrollOffsetResult.Stale
         var changedScrollIds: Set<String> = emptySet()
         val view = webView
-        val globalChange =
-            (documentOffsetY != null && bridgeDocumentOffsetY != documentOffsetY) || (view != null && viewportChanged(view))
         val result = scrollers.apply(report.sequence, offsets) { admitted ->
             follow(admitted).also { fingerScroll.check(report) }.map(fingerScroll::shown).also { followed ->
                 changedScrollIds = followed.mapNotNullTo(HashSet()) { offset ->
@@ -354,10 +355,12 @@ internal class NativeIslandsContainer(
             }
         }
         if (result === NIScrollOffsetResult.Applied) {
+            val documentMoved = documentOffsetY != null && bridgeDocumentOffsetY != documentOffsetY
             if (documentOffsetY != null) bridgeDocumentOffsetY = documentOffsetY
+            report.documentScrollRange?.let(documentScroll::update)
             if (view != null) {
                 when {
-                    globalChange -> repositionAll(view)
+                    documentMoved || viewportChanged(view) -> repositionAll(view)
                     changedScrollIds.isNotEmpty() -> repositionScrollAffected(changedScrollIds, view)
                 }
             }
@@ -400,6 +403,13 @@ internal class NativeIslandsContainer(
     @Suppress("DEPRECATION")
     private fun currentWebScale(view: WebView): Float = view.scale.takeIf { it.isFinite() && it > 0f } ?: 1f
 
+    private fun documentScrollOf(view: WebView): Pair<Float, Float> =
+        documentScroll.shown(
+            view.scrollX,
+            view.scrollY,
+            zoomed = abs(currentWebScale(view) / (attachment?.initialWebScale ?: 1f) - 1f) > 0.0001f,
+        )
+
     /** Screen px per CSS px: the density, zoomed as far as the page is from where it started. */
     private fun cssScale(view: WebView): Float = density * currentWebScale(view) / (attachment?.initialWebScale ?: 1f)
 
@@ -407,26 +417,28 @@ internal class NativeIslandsContainer(
         val placed = placedFor ?: return true
         return view.width != placed.width ||
             view.height != placed.height ||
-            view.scrollX != placed.scrollX ||
-            view.scrollY != placed.scrollY ||
+            documentScrollOf(view) != Pair(placed.scrollX, placed.scrollY) ||
             abs(currentWebScale(view) - placed.webScale) > 0.0001f
     }
 
     /** The page as `view` shows it now, with motions at `frameTimeNanos`. */
-    private fun projection(view: WebView, frameTimeNanos: Long = clock.now()) =
-        NIScreenProjection(
+    private fun projection(view: WebView, frameTimeNanos: Long = clock.now()): NIScreenProjection {
+        val (documentX, documentY) = documentScrollOf(view)
+        return NIScreenProjection(
             scale = cssScale(view),
-            rootScrollX = view.scrollX.toFloat(),
-            documentY = view.scrollY.toFloat(),
+            rootScrollX = documentX,
+            documentY = documentY,
             viewportWidth = view.width.toFloat(),
             viewportHeight = view.height.toFloat(),
             scrollers = scrollers,
             motions = layout.motions,
             time = pageTime(frameTimeNanos),
         )
+    }
 
     private fun repositionAll(view: WebView, frameTimeNanos: Long = clock.now()) {
-        placedFor = Viewport(view.width, view.height, view.scrollX, view.scrollY, currentWebScale(view))
+        val (scrollX, scrollY) = documentScrollOf(view)
+        placedFor = Viewport(view.width, view.height, scrollX, scrollY, currentWebScale(view))
         repositionHosts(hosts.keys, projection(view, frameTimeNanos))
     }
 

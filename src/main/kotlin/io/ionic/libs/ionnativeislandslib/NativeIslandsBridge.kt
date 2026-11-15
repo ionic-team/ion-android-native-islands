@@ -51,6 +51,7 @@ object NativeIslandsBridgeValidator {
             if (payload.opt("components") !is JSONArray) {
                 reject("applyLayout components must be an array")
             }
+            documentScrollRangeError(payload)?.let { reject("applyLayout $it") }
             if (payload.opt("order") !is JSONArray) {
                 reject("applyLayout order must be an array")
             }
@@ -95,6 +96,7 @@ object NativeIslandsBridgeValidator {
             if (payload.has("documentOffsetY") && finiteNumber(payload.opt("documentOffsetY")) == null) {
                 reject("applyScrollOffsets documentOffsetY must be a safe coordinate")
             }
+            documentScrollRangeError(payload)?.let { reject("applyScrollOffsets $it") }
             val ids = HashSet<String>()
             for (index in 0 until offsets.length()) {
                 val value = offsets.optJSONObject(index)
@@ -163,6 +165,14 @@ object NativeIslandsBridgeValidator {
 
     private fun reject(message: String): Nothing = throw Rejection("invalid_request", message)
 
+    private fun documentScrollRangeError(payload: JSONObject): String? {
+        if (!payload.has("documentScrollRange")) return null
+        val range = payload.opt("documentScrollRange") as? JSONObject
+        val x = finiteNumber(range?.opt("x"))
+        val y = finiteNumber(range?.opt("y"))
+        return if (x == null || y == null || x < 0.0 || y < 0.0) "documentScrollRange must be non-negative x and y" else null
+    }
+
     private fun strictInteger(value: Any?): Long? {
         val number = finiteNumber(value) ?: return null
         if (number % 1.0 != 0.0 || number > Long.MAX_VALUE.toDouble()) return null
@@ -203,3 +213,9 @@ private fun isJsonValue(value: Any?): Boolean = when (value) {
     is JSONArray -> (0 until value.length()).all { isJsonValue(value.opt(it)) }
     else -> false
 }
+
+/** The `documentScrollRange` in a validated payload; null when it carries none. */
+internal fun documentScrollRange(payload: JSONObject): NIDocumentScrollRange? =
+    payload.optJSONObject("documentScrollRange")?.let {
+        NIDocumentScrollRange(it.getDouble("x").toFloat(), it.getDouble("y").toFloat())
+    }

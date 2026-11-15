@@ -93,6 +93,8 @@ internal data class NILayout(
     val layoutSeq: Long = -1L,
     val offsetSeq: Long = -1L,
     val sentAt: Double? = null,
+    /** How far the document scrolls; null when the page does not say. */
+    val documentScrollRange: NIDocumentScrollRange? = null,
 ) {
     val canvasArgb: Int?
         get() = canvasColor?.let {

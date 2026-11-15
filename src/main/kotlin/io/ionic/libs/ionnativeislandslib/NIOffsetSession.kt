@@ -10,6 +10,8 @@ internal data class NIOffsetReport(
     val documentOffsetY: Float?,
     val sentAt: Double?,
     val settled: Boolean,
+    /** How far the document scrolls now; null when the page does not say. */
+    val documentScrollRange: NIDocumentScrollRange? = null,
 ) {
     companion object {
         /** The report in `envelope`; null, after `failure`, when it is not a valid one. */
@@ -34,6 +36,7 @@ internal data class NIOffsetReport(
                 documentOffsetY = (envelope.opt("documentOffsetY") as? Number)?.toFloat(),
                 sentAt = (envelope.opt("sentAt") as? Number)?.toDouble(),
                 settled = envelope.optBoolean("settled", false),
+                documentScrollRange = documentScrollRange(envelope),
             )
         }
     }

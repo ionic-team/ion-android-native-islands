@@ -39,6 +39,7 @@ internal object NILayoutPayload {
             layoutSeq = generations[0],
             offsetSeq = generations[1],
             sentAt = (envelope.opt("sentAt") as? Number)?.toDouble(),
+            documentScrollRange = documentScrollRange(envelope),
         )
     }
 
