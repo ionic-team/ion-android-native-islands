@@ -91,7 +91,10 @@ internal class NativeIslandsContainer(
     private val touches = NITouchRouter(ViewConfiguration.get(context).scaledTouchSlop.toFloat()) { event ->
         fingers.trackFinger(event, ::scrollerAt)
         fingerScroll.touch(event, ::scrollerAt)
+        followTouch(event)
     }
+    /** Where the page's last touch went, viewport CSS px: what a script drags with it follows it. */
+    private var touch: Pair<Float, Float>? = null
     /** Whether the host app is in the foreground; the page's motions are not followed while it is not. */
     private var resumed = true
 
@@ -300,7 +303,7 @@ internal class NativeIslandsContainer(
 
     /** The motions that still run after `frameTimeNanos`. */
     private fun motionsRunningAfter(frameTimeNanos: Long): Set<String> {
-        val now = pageTime(frameTimeNanos) ?: return emptySet()
+        val now = NIMotionTime(pageTime(frameTimeNanos) ?: return emptySet())
         return layout.motions.filterValues { it.runsAfter(now) }.keys
     }
 
@@ -327,10 +330,21 @@ internal class NativeIslandsContainer(
             scrollerMoves(component.scrollPath) ||
             component.clips.any(::regionMoves) ||
             layout.cutouts[id].orEmpty().any(::regionMoves) ||
-            layout.tints[id].orEmpty().any(::regionMoves)
+            layout.tints[id].orEmpty().any(::regionMoves) ||
+            layout.blurs[id].orEmpty().any(::regionMoves)
     }
 
     private fun pageTime(frameTimeNanos: Long): Double? = attachment?.pageClock?.pageTime(frameTimeNanos)
+
+    /** Moves what a script drags with the touch to where the finger is, ahead of the page's next layout. */
+    private fun followTouch(event: MotionEvent) {
+        val view = webView ?: return
+        if (event.actionMasked != MotionEvent.ACTION_DOWN && event.actionMasked != MotionEvent.ACTION_MOVE) return
+        val scale = cssScale(view)
+        touch = event.getX(0) / scale to event.getY(0) / scale
+        val dragged = layout.motions.filterValues(NIMotion::dragged).keys
+        if (dragged.isNotEmpty()) repositionHosts(hosts.keys.filter { movesWith(it, dragged) }, projection(view))
+    }
 
     /**
      * Moves the islands to `report`'s scroller offsets, as `follow` carries them on, when it fits the
@@ -375,10 +389,16 @@ internal class NativeIslandsContainer(
     }
 
     private fun repositionScrollAffected(changedScrollIds: Set<String>, view: WebView) {
-        val affected = islandsAffectedByScrollOffsets(changedScrollIds, components, layout.cutouts, layout.tints) { id ->
+        val painted = (layout.tints.keys + layout.blurs.keys).associateWith { id ->
+            layout.tints[id].orEmpty() + layout.blurs[id].orEmpty()
+        }
+        val scrolled = islandsAffectedByScrollOffsets(changedScrollIds, components, layout.cutouts, painted) { id ->
             scrollers.container(id)?.scrollPath
         }
-        repositionHosts(affected, projection(view))
+        // A motion timed by a scroller that moved has moved too.
+        val timed = layout.motions.filterValues { motion -> changedScrollIds.any(motion::followsScroll) }.keys
+        val animated = if (timed.isEmpty()) emptyList() else hosts.keys.filter { movesWith(it, timed) }
+        repositionHosts(scrolled + animated, projection(view))
     }
 
     /**
@@ -432,7 +452,8 @@ internal class NativeIslandsContainer(
             viewportHeight = view.height.toFloat(),
             scrollers = scrollers,
             motions = layout.motions,
-            time = pageTime(frameTimeNanos),
+            pageTime = pageTime(frameTimeNanos),
+            touch = touch,
         )
     }
 
@@ -468,7 +489,7 @@ internal class NativeIslandsContainer(
         val placed = snapped(drawn.box, underlay)
         val width = ceil(placed.right - placed.left).toInt() + bleed
         val height = ceil(placed.bottom - placed.top).toInt() + bleed
-        host.place(placed.left, placed.top, width, height, drawn.matrix * NIAffine.scale(1f / density, 1f / density))
+        host.place(placed.left, placed.top, width, height, drawn.matrix * NIPlaneMap.scale(1f / density, 1f / density))
         clip(id, host, component, placed, projection)
     }
 
@@ -491,6 +512,14 @@ internal class NativeIslandsContainer(
                 val projected = projection.region(region)
                 if (!NIContainerGeometry.intersects(placed, projected.rect)) return@mapNotNull null
                 NITint(projected.asCutout(left, top), color.argb(projection.opacity(region.motionPath)), region.alphaStops)
+            },
+            blurs = layout.blurs[id].orEmpty().mapNotNull { region ->
+                val radius = region.blurRadius ?: return@mapNotNull null
+                val projected = projection.region(region)
+                if (projection.fadedOut(region.motionPath) || !NIContainerGeometry.intersects(placed, projected.rect)) {
+                    return@mapNotNull null
+                }
+                NIBlur(projected.asCutout(left, top), radius * projection.scale)
             },
             scrollports = NIVisualCutoutGeometry.localize(left, top, projection.scrollports(component.scrollPath)) +
                 component.clips.map { projection.region(it).asCutout(left, top) },

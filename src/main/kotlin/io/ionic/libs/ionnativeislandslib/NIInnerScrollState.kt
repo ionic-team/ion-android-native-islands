@@ -5,6 +5,9 @@ import kotlin.math.hypot
 /** A scroll range below this, in CSS px, is rounding, not a scroller. */
 internal const val MIN_SCROLL_RANGE = 0.5f
 
+/** A scroller in no sticky box, or where how one moves it is not known. */
+private val NOT_STUCK: (NIScrollContainer) -> Pair<Float, Float> = { 0f to 0f }
+
 internal data class NIScrollContainer(
     val id: String,
     val rect: IslandRect,
@@ -17,7 +20,9 @@ internal data class NIScrollContainer(
     val motionPath: List<String> = emptyList(),
     val motionOrigins: List<Pair<Float, Float>> = emptyList(),
     /** How the transforms at and above the scroller draw its content; `rect` is the box it covers. */
-    val linear: NIAffine = NIAffine.IDENTITY,
+    val linear: NIPlaneMap = NIPlaneMap.IDENTITY,
+    /** The sticky box the scroller sits in; `rect` is where it sits unstuck. */
+    val sticky: NISticky? = null,
 ) {
     /** How far, in CSS px on the page, its offset moves its content. */
     val drawnOffsetX: Float get() = linear.mapX(offsetX, offsetY)
@@ -72,12 +77,15 @@ internal class NIInnerScrollState {
             }
             .maxByOrNull { it.scrollPath.size }
 
-    fun scrollports(path: List<String>): List<NIScrollContainer> =
-        path.mapNotNull(::scrollport)
+    /** The scrollers on `path`, each where it shows its content: scrolled, and moved by `stuck`. */
+    fun scrollports(path: List<String>, stuck: (NIScrollContainer) -> Pair<Float, Float> = NOT_STUCK): List<NIScrollContainer> =
+        path.mapNotNull { scrollport(it, stuck) }
 
-    private fun scrollport(id: String): NIScrollContainer? {
+    private fun scrollport(id: String, stuck: (NIScrollContainer) -> Pair<Float, Float>): NIScrollContainer? {
         val container = containers[id] ?: return null
-        return container.copy(rect = translate(container.rect, container.scrollPath))
+        val (dx, dy) = stuck(container)
+        val rect = translate(container.rect, container.scrollPath, stuck)
+        return container.copy(rect = rect.copy(x = rect.x + dx, y = rect.y + dy))
     }
 
     /**
@@ -140,17 +148,23 @@ internal class NIInnerScrollState {
         return changed
     }
 
+    /**
+     * `rect`, in the content of the scrollers on `path`, moved back by their offsets and on by how
+     * `stuck` says the sticky box each sits in moves it.
+     */
     fun translate(
         rect: IslandRect,
         path: List<String>,
+        stuck: (NIScrollContainer) -> Pair<Float, Float> = NOT_STUCK,
     ): IslandRect {
         if (path.isEmpty()) return rect
         var offsetX = 0f
         var offsetY = 0f
         for (id in path) {
             val container = containers[id] ?: continue
-            offsetX += container.drawnOffsetX
-            offsetY += container.drawnOffsetY
+            val (dx, dy) = stuck(container)
+            offsetX += container.drawnOffsetX - dx
+            offsetY += container.drawnOffsetY - dy
         }
         return rect.copy(
             x = rect.x - offsetX,

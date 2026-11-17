@@ -41,7 +41,7 @@ internal data class IslandComponent(
  * The island's own box, `width` x `height` CSS px, and where `matrix` draws its points from the
  * top-left of the box it covers.
  */
-internal data class NITransform(val width: Float, val height: Float, val matrix: NIAffine)
+internal data class NITransform(val width: Float, val height: Float, val matrix: NIPlaneMap)
 
 internal enum class NIHostPlane {
     UNDERLAY,
@@ -72,6 +72,8 @@ internal data class NIRegion(
     val motionOrigins: List<Pair<Float, Float>> = emptyList(),
     val color: NIColor? = null,
     val alphaStops: List<Pair<Float, Double>>? = null,
+    /** How far a blur region blurs the island under it, CSS px. */
+    val blurRadius: Float? = null,
 )
 
 internal data class NIColor(val red: Int, val green: Int, val blue: Int, val alpha: Double) {
@@ -86,6 +88,8 @@ internal data class NILayout(
     val exclusions: Map<String, List<NIRegion>> = emptyMap(),
     val cutouts: Map<String, List<NIRegion>> = emptyMap(),
     val tints: Map<String, List<NIRegion>> = emptyMap(),
+    /** Where a backdrop filter above each island below the WebView blurs it. */
+    val blurs: Map<String, List<NIRegion>> = emptyMap(),
     val scrollContainers: List<NIScrollContainer> = emptyList(),
     val motions: Map<String, NIMotion> = emptyMap(),
     /** `#rrggbb`, as the page and the launch cache send it. */

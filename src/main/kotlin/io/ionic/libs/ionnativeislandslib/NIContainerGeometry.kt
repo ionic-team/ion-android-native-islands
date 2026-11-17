@@ -13,42 +13,68 @@ internal data class NIViewRect(
     }
 }
 
-/** A 2D affine map: (x, y) goes to (a x + c y + e, b x + d y + f), as CSS `matrix()` lists it. */
-internal data class NIAffine(
+/**
+ * How a plane is drawn onto another: (x, y) lands at ((a x + c y + e) / w, (b x + d y + f) / w),
+ * w = g x + h y + 1. Affine while `g` and `h` are 0; a turn seen in perspective sets them.
+ */
+internal data class NIPlaneMap(
     val a: Float,
     val b: Float,
     val c: Float,
     val d: Float,
     val e: Float = 0f,
     val f: Float = 0f,
+    val g: Float = 0f,
+    val h: Float = 0f,
 ) {
-    fun mapX(x: Float, y: Float): Float = a * x + c * y + e
+    val isAffine: Boolean get() = g == 0f && h == 0f
 
-    fun mapY(x: Float, y: Float): Float = b * x + d * y + f
+    private fun w(x: Float, y: Float): Float = g * x + h * y + 1f
+
+    fun mapX(x: Float, y: Float): Float = (a * x + c * y + e) / w(x, y)
+
+    fun mapY(x: Float, y: Float): Float = (b * x + d * y + f) / w(x, y)
 
     /** This map applied after `inner`. */
-    operator fun times(inner: NIAffine): NIAffine =
-        NIAffine(
-            a * inner.a + c * inner.b,
-            b * inner.a + d * inner.b,
-            a * inner.c + c * inner.d,
-            b * inner.c + d * inner.d,
-            mapX(inner.e, inner.f),
-            mapY(inner.e, inner.f),
+    operator fun times(inner: NIPlaneMap): NIPlaneMap =
+        normalized(
+            a * inner.a + c * inner.b + e * inner.g,
+            b * inner.a + d * inner.b + f * inner.g,
+            a * inner.c + c * inner.d + e * inner.h,
+            b * inner.c + d * inner.d + f * inner.h,
+            a * inner.e + c * inner.f + e,
+            b * inner.e + d * inner.f + f,
+            g * inner.a + h * inner.b + inner.g,
+            g * inner.c + h * inner.d + inner.h,
+            g * inner.e + h * inner.f + 1f,
         )
 
     /** The map that undoes this one; null when this one flattens the plane. */
-    fun inverted(): NIAffine? {
-        val determinant = a * d - b * c
-        if (determinant == 0f || !determinant.isFinite()) return null
-        val inverse = NIAffine(d / determinant, -b / determinant, -c / determinant, a / determinant)
-        return inverse.copy(e = -inverse.mapX(e, f), f = -inverse.mapY(e, f))
+    fun inverted(): NIPlaneMap? {
+        // The adjugate of [[a, c, e], [b, d, f], [g, h, 1]], over its determinant.
+        val determinant = a * (d - f * h) - c * (b - f * g) + e * (b * h - d * g)
+        if (determinant == 0f || !determinant.isFinite() || a * d - b * c == 0f) return null
+        return normalized(
+            d - f * h,
+            f * g - b,
+            e * h - c,
+            a - e * g,
+            c * f - d * e,
+            b * e - a * f,
+            b * h - d * g,
+            c * g - a * h,
+            a * d - b * c,
+        )
     }
 
     companion object {
-        val IDENTITY = NIAffine(1f, 0f, 0f, 1f)
+        val IDENTITY = NIPlaneMap(1f, 0f, 0f, 1f)
 
-        fun scale(x: Float, y: Float) = NIAffine(x, 0f, 0f, y)
+        fun scale(x: Float, y: Float) = NIPlaneMap(x, 0f, 0f, y)
+
+        /** [[a, c, e], [b, d, f], [g, h, i]], scaled so its last entry is 1. */
+        private fun normalized(a: Float, b: Float, c: Float, d: Float, e: Float, f: Float, g: Float, h: Float, i: Float) =
+            NIPlaneMap(a / i, b / i, c / i, d / i, e / i, f / i, g / i, h / i)
     }
 }
 

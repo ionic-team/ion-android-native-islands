@@ -4,7 +4,7 @@ package io.ionic.libs.ionnativeislandslib
 internal class NIDrawnIsland(
     val box: NIViewRect,
     /** Where a point of the island's own box, in CSS px, lands on screen, from `box`'s top-left. */
-    val matrix: NIAffine,
+    val matrix: NIPlaneMap,
     /** The island's own box, in CSS px, and its corners there. */
     val width: Float,
     val height: Float,
@@ -33,10 +33,24 @@ internal class NIScreenProjection(
     private val scrollers: NIInnerScrollState,
     private val motions: Map<String, NIMotion>,
     /** The page time motions are drawn at; null before the page clock is known. */
-    private val time: Double?,
+    pageTime: Double?,
+    /** Where the touch dragging what follows one is, viewport CSS px. */
+    touch: Pair<Float, Float>? = null,
 ) {
+    private val time = pageTime?.let {
+        NIMotionTime(it, touch?.let { (x, y) -> x.toDouble() to y.toDouble() }, ::scrollOffset)
+    }
+
     /** The WebView's own box on screen. */
     val viewport get() = NIViewRect(0f, 0f, viewportWidth, viewportHeight)
+
+    /** Where a scroll-driven motion's scroller is scrolled to, in CSS px. */
+    private fun scrollOffset(timeline: NIMotionTimeline): Double? {
+        val scroller = timeline.scroller
+        if (scroller == null) return ((if (timeline.vertical) documentY else rootScrollX) / scale).toDouble()
+        val container = scrollers.container(scroller) ?: return null
+        return (if (timeline.vertical) container.offsetY else container.offsetX).toDouble()
+    }
 
     /** `moved`, a rect as its motions draw it now, scrolled onto the screen. */
     private fun screenRect(
@@ -46,7 +60,7 @@ internal class NIScreenProjection(
     ): NIViewRect {
         val inDocument = coordinateSpace == NICoordinateSpace.DOCUMENT
         return NIContainerGeometry.screenRect(
-            scrollers.translate(moved, scrollPath),
+            scrollers.translate(moved, scrollPath, ::stuck),
             scale,
             if (inDocument) rootScrollX else 0f,
             if (inDocument) documentY else 0f,
@@ -69,10 +83,10 @@ internal class NIScreenProjection(
         val stuck = stuck(rect, component.sticky)
         val moved = moved(stuck, component.motionPath, component.motionOrigins)
         val transform = component.transform
-        val motionScale = NIAffine.scale(scale * moved.width / stuck.width, scale * moved.height / stuck.height)
+        val motionScale = NIPlaneMap.scale(scale * moved.width / stuck.width, scale * moved.height / stuck.height)
         return NIDrawnIsland(
             box = screenRect(moved, component.scrollPath, component.coordinateSpace),
-            matrix = motionScale * (transform?.matrix ?: NIAffine.IDENTITY),
+            matrix = motionScale * (transform?.matrix ?: NIPlaneMap.IDENTITY),
             width = transform?.width ?: rect.width,
             height = transform?.height ?: rect.height,
             radii = rect.cornerRadii,
@@ -80,12 +94,15 @@ internal class NIScreenProjection(
     }
 
     /** The box of an inner scroller itself, as its content scrolls inside it. */
-    fun scroller(container: NIScrollContainer): NIViewRect =
-        screenRect(container.rect, container.scrollPath, container.coordinateSpace, container.motionPath, container.motionOrigins)
+    fun scroller(container: NIScrollContainer): NIViewRect {
+        val (dx, dy) = stuck(container)
+        val rect = container.rect.copy(x = container.rect.x + dx, y = container.rect.y + dy)
+        return screenRect(rect, container.scrollPath, container.coordinateSpace, container.motionPath, container.motionOrigins)
+    }
 
     /** What clips the content of each scroller on `scrollPath`. */
     fun scrollports(scrollPath: List<String>): List<NIViewRect> =
-        scrollers.scrollports(scrollPath).map { container ->
+        scrollers.scrollports(scrollPath, ::stuck).map { container ->
             NIContainerGeometry.scrollportRect(
                 container.copy(rect = moved(container.rect, container.motionPath, container.motionOrigins)),
                 scale,
@@ -112,7 +129,17 @@ internal class NIScreenProjection(
     /** `rect` moved to where its `sticky` box sits in its scroller's current view. */
     private fun stuck(rect: IslandRect, sticky: NISticky?): IslandRect {
         if (sticky == null) return rect
-        val view = scrollers.container(sticky.scroller)?.let {
+        val (dx, dy) = sticky.offset(stickyView(sticky))
+        return rect.copy(x = rect.x + dx, y = rect.y + dy)
+    }
+
+    /** How the sticky box `container` sits in moves it, and what it holds. */
+    private fun stuck(container: NIScrollContainer): Pair<Float, Float> =
+        container.sticky?.let { it.offset(stickyView(it)) } ?: (0f to 0f)
+
+    /** What `sticky`'s scroller shows of its content now, or the document's viewport. */
+    private fun stickyView(sticky: NISticky): IslandRect =
+        scrollers.container(sticky.scroller)?.let {
             it.rect.copy(x = it.rect.x + it.drawnOffsetX, y = it.rect.y + it.drawnOffsetY)
         } ?: IslandRect(
             rootScrollX / scale,
@@ -121,9 +148,6 @@ internal class NIScreenProjection(
             viewportHeight / scale,
             NICornerRadii.SQUARE,
         )
-        val (dx, dy) = sticky.offset(view)
-        return rect.copy(x = rect.x + dx, y = rect.y + dy)
-    }
 
     /**
      * `rect` as the motions in `path` (outermost first) draw it now: inner motions apply first,

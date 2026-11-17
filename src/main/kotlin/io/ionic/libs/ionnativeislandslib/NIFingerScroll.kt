@@ -183,7 +183,7 @@ internal class NIFingerScroll(
         val scale = cssScale() ?: return null
         val atMs = pageTime(eventNanos(event)) ?: return null
         val vertical = scroller.scrollRangeY > MIN_SCROLL_RANGE
-        if (vertical == scroller.scrollRangeX > MIN_SCROLL_RANGE || scroller.linear != NIAffine.IDENTITY) return null
+        if (vertical == scroller.scrollRangeX > MIN_SCROLL_RANGE || scroller.linear != NIPlaneMap.IDENTITY) return null
         if (samples.moving(scroller.id, clock.now())) return null
         return Dragging(
             NIDragModel(

@@ -1,5 +1,6 @@
 package io.ionic.libs.ionnativeislandslib
 
+import android.os.Build
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -16,12 +17,32 @@ object NativeIslandsCapabilities {
     /** The `scale` motion channel, with each path's `motionOrigins`. */
     const val MOTION_SCALE = "motionScale"
 
+    /** Motions timed by a scroller's offset (`timeline`). */
+    const val SCROLL_TIMELINES = "scrollTimelines"
+
+    /** Motions a script drags with a touch (`drag`), moved as the finger goes. */
+    const val POINTER_DRAGS = "pointerDrags"
+    const val STICKY_SCROLLERS = "stickyScrollers"
+    const val NESTED_STICKY = "nestedSticky"
+
+    /** Blurs an island below the WebView under a backdrop filter (`blurs`), from API 31. */
+    const val BACKDROP_BLUR = "backdropBlur"
+
+    /** Draws an island in perspective (`transform.perspective`), from API 29. */
+    const val PROJECTION_3D = "projection3d"
+
     @JvmStatic
     fun sessionCapabilities(): JSONObject =
         JSONObject()
             .put(HELD_OFFSETS, true)
             .put(TINT_ALPHA_GRADIENT, true)
             .put(MOTION_SCALE, true)
+            .put(SCROLL_TIMELINES, true)
+            .put(POINTER_DRAGS, true)
+            .put(STICKY_SCROLLERS, true)
+            .put(NESTED_STICKY, true)
+            .apply { if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) put(PROJECTION_3D, true) }
+            .apply { if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) put(BACKDROP_BLUR, true) }
 
     @JvmStatic
     fun layoutAcknowledgement(appliedAt: Double? = null): JSONObject =
@@ -69,6 +90,9 @@ object NativeIslandsBridgeValidator {
             }
             if (payload.has("tints") && payload.opt("tints") !is JSONObject) {
                 reject("applyLayout tints must be an object")
+            }
+            if (payload.has("blurs") && payload.opt("blurs") !is JSONObject) {
+                reject("applyLayout blurs must be an object")
             }
             if (payload.has("motions") && payload.opt("motions") !is JSONArray) {
                 reject("applyLayout motions must be an array")

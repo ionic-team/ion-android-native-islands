@@ -19,7 +19,10 @@ internal object NIMotionPayload {
             if (!ids.add(id)) return ids to "duplicate motion id '$id'"
             val animations = motion.opt("animations") as? JSONArray
                 ?: return ids to "motion '$id' animations must be an array"
-            if (animations.length() == 0) return ids to "motion '$id' has an invalid number of animations"
+            if (motion.has("drag")) dragError(motion.opt("drag"))?.let { return ids to "motion '$id' $it" }
+            if (animations.length() == 0 && !motion.has("drag")) {
+                return ids to "motion '$id' has an invalid number of animations"
+            }
             val channels = HashSet<String>()
             for (entry in 0 until animations.length()) {
                 val animation = animations.optJSONObject(entry)
@@ -77,6 +80,30 @@ internal object NIMotionPayload {
         val rate = finiteNumber(animation.opt("playbackRate"))
         if (rate == null || rate == 0.0) return "has an invalid playbackRate"
         if (animation.opt("direction") !in directions) return "has an invalid direction"
+        if (animation.has("timeline")) timelineError(animation.opt("timeline"))?.let { return it }
+        return null
+    }
+
+    private fun dragError(value: Any?): String? {
+        val drag = value as? JSONObject ?: return "drag must be an object"
+        if (drag.opt("axis") != "x" && drag.opt("axis") != "y") return "has an invalid drag axis"
+        val at = drag.opt("at") as? JSONArray
+        if (at == null || at.length() != 2 || (0 until 2).any { finiteNumber(at.opt(it)) == null }) {
+            return "has an invalid drag point"
+        }
+        return null
+    }
+
+    private fun timelineError(value: Any?): String? {
+        val timeline = value as? JSONObject ?: return "timeline must be an object"
+        if (timeline.has("scroller")) {
+            val scroller = timeline.opt("scroller") as? String
+            if (scroller == null || !validIdentifier(scroller)) return "has an invalid timeline scroller"
+        }
+        if (timeline.opt("axis") != "x" && timeline.opt("axis") != "y") return "has an invalid timeline axis"
+        val start = finiteNumber(timeline.opt("start"))
+        val end = finiteNumber(timeline.opt("end"))
+        if (start == null || end == null || end <= start) return "has an invalid timeline range"
         return null
     }
 
@@ -163,6 +190,10 @@ internal object NIMotionPayload {
             val id = motion.getString("id")
             motions[id] = NIMotion(
                 List(animations.length()) { entry -> animation(animations.getJSONObject(entry)) },
+                motion.optJSONObject("drag")?.let { drag ->
+                    val at = drag.getJSONArray("at")
+                    NIMotionDrag(drag.getString("axis") == "y", at.getDouble(0), at.getDouble(1))
+                },
             )
         }
         return motions
@@ -199,6 +230,14 @@ internal object NIMotionPayload {
             startTime = value.getDouble("startTime"),
             playbackRate = value.getDouble("playbackRate"),
             sampledTime = value.getDouble("sampledTime"),
+            timeline = value.optJSONObject("timeline")?.let { timeline ->
+                NIMotionTimeline(
+                    scroller = timeline.optString("scroller").takeIf { timeline.has("scroller") },
+                    vertical = timeline.getString("axis") == "y",
+                    start = timeline.getDouble("start"),
+                    end = timeline.getDouble("end"),
+                )
+            },
         )
     }
 

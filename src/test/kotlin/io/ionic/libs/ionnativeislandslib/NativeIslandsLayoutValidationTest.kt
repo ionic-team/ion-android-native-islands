@@ -40,16 +40,28 @@ class NativeIslandsLayoutValidationTest {
                     .put("clips", JSONArray().put(region("document", JSONArray().put("outer")))),
                 containers = containers().also { it.getJSONObject(1).put("linear", JSONArray(listOf(0.85, 0, 0, 0.85))) },
             ),
+            // A sticky box with no height of its own still carries what overflows it as it sticks.
+            "an empty sticky box" to layout(
+                component().put("sticky", sticky("inner").put("natural", rect(40.0, 500.0, 180.0, 0.0))),
+            ),
+            "a sticky box inside another" to layout(
+                component().put("sticky", sticky("inner").put("within", sticky("inner"))),
+            ),
+            "a scroller in a sticky box" to layout(
+                containers = containers().also { it.getJSONObject(1).put("sticky", sticky("outer")) },
+            ),
         )
         for ((name, envelope) in accepted) assertNull(name, refusal(envelope))
 
         val shaped = read(accepted.getValue("transform, sticky and clips"))
         val component = shaped.components.single()
-        assertEquals(NITransform(160f, 90f, NIAffine(0.98f, 0.21f, -0.21f, 0.98f, 18.7f, 0f)), component.transform)
+        assertEquals(NITransform(160f, 90f, NIPlaneMap(0.98f, 0.21f, -0.21f, 0.98f, 18.7f, 0f)), component.transform)
         assertEquals("inner", component.sticky?.scroller)
         assertEquals(listOf("outer"), component.clips.single().scrollPath)
-        assertEquals(NIAffine(0.85f, 0f, 0f, 0.85f), shaped.scrollContainers[1].linear)
+        assertEquals(NIPlaneMap(0.85f, 0f, 0f, 0.85f), shaped.scrollContainers[1].linear)
         assertEquals(listOf(180f to 70f), read(accepted.getValue("motion with scale origins")).components.single().motionOrigins)
+        assertEquals("outer", read(accepted.getValue("a scroller in a sticky box")).scrollContainers[1].sticky?.scroller)
+        assertEquals("inner", read(accepted.getValue("a sticky box inside another")).components.single().sticky?.within?.scroller)
     }
 
     @Test
@@ -127,6 +139,18 @@ class NativeIslandsLayoutValidationTest {
     }
 
     private fun read(envelope: JSONObject): NILayout = requireNotNull(NILayoutPayload.read(envelope) { _, _ -> })
+
+    @Test
+    fun `a blur region is read with its radius, and one without a radius is refused`() {
+        fun blurred(radius: Any?): JSONObject {
+            val region = region("document", JSONArray()).apply { if (radius != null) put("radius", radius) }
+            return layout().put("blurs", JSONObject().put("map", JSONArray().put(region)))
+        }
+        val layout = requireNotNull(NILayoutPayload.read(blurred(16)) { _, _ -> })
+        assertEquals(16f, layout.blurs.getValue("map").single().blurRadius)
+        assertNull(NILayoutPayload.read(blurred(null)) { _, _ -> })
+        assertNull(NILayoutPayload.read(blurred(0)) { _, _ -> })
+    }
 
     private fun layout(
         component: JSONObject = component(),

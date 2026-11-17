@@ -106,6 +106,33 @@ private fun lerp(from: Double, to: Double, amount: Double): Double = from + (to 
 
 internal enum class NIMotionChannel { TRANSLATE, OPACITY, SCALE }
 
+/**
+ * A scroll-driven animation's timeline: the offset, in CSS px, of `scroller` (the document's when
+ * null) along one axis, mapped onto 0% at `start` and 100% at `end`.
+ */
+internal class NIMotionTimeline(val scroller: String?, val vertical: Boolean, val start: Double, val end: Double) {
+    fun percentAt(offset: Double): Double = (offset - start) / (end - start) * 100.0
+}
+
+/** An element a script moves one for one with a touch along one axis; the touch was at (`atX`, `atY`) in the layout. */
+internal class NIMotionDrag(val vertical: Boolean, val atX: Double, val atY: Double) {
+    /** How far the touch at `touch`, viewport CSS px, has moved the element since the layout. */
+    fun offset(touch: Pair<Double, Double>): Pair<Double, Double> =
+        if (vertical) 0.0 to touch.second - atY else touch.first - atX to 0.0
+}
+
+/**
+ * When motions are drawn: the page clock, the scroll offsets that time scroll-driven ones, and
+ * where the touch dragging what follows one is, viewport CSS px.
+ */
+internal class NIMotionTime(
+    val page: Double,
+    val touch: Pair<Double, Double>? = null,
+    private val scrollOffset: (NIMotionTimeline) -> Double? = { null },
+) {
+    fun percentOf(timeline: NIMotionTimeline): Double? = scrollOffset(timeline)?.let(timeline::percentAt)
+}
+
 internal class NIMotionKeyframe(
     val offset: Double,
     val value: DoubleArray,
@@ -125,13 +152,20 @@ internal class NIMotionAnimation(
     private val playbackRate: Double,
     /** The local time the layout measured the animation at. */
     val sampledTime: Double,
+    /** Times the animation by scrolling; its times are then percentages of the timeline. */
+    val timeline: NIMotionTimeline? = null,
 ) {
     private val activeDuration = if (iterations.isInfinite()) Double.POSITIVE_INFINITY else duration * iterations
 
-    fun localTime(pageTime: Double): Double = (pageTime - startTime) * playbackRate
+    fun localTime(time: NIMotionTime): Double {
+        val now = if (timeline == null) time.page else time.percentOf(timeline) ?: return sampledTime
+        return (now - startTime) * playbackRate
+    }
 
-    fun runsAfter(pageTime: Double): Boolean {
-        val local = localTime(pageTime)
+    /** Whether the clock still moves it after `time`; scrolling moves a scroll-driven one. */
+    fun runsAfter(time: NIMotionTime): Boolean {
+        if (timeline != null) return false
+        val local = localTime(time)
         return if (playbackRate > 0) local < delay + activeDuration else local > 0.0
     }
 
@@ -169,13 +203,16 @@ internal class NIMotionAnimation(
     }
 }
 
-/** The page's animations of one element, as native follows them from the layout they were measured in. */
-internal class NIMotion(private val animations: List<NIMotionAnimation>) {
+/**
+ * The page's animations of one element, and the touch dragging it, as native follows them from the
+ * layout they were measured in.
+ */
+internal class NIMotion(private val animations: List<NIMotionAnimation>, private val drag: NIMotionDrag? = null) {
     /** An animation, and the value it had in the layout native draws from. */
     private class Measured(val animation: NIMotionAnimation) {
         val inLayout: DoubleArray = animation.valueAt(animation.sampledTime)
 
-        fun at(pageTime: Double): DoubleArray = animation.valueAt(animation.localTime(pageTime))
+        fun at(time: NIMotionTime): DoubleArray = animation.valueAt(animation.localTime(time))
     }
 
     private val translation = channel(NIMotionChannel.TRANSLATE)
@@ -186,23 +223,31 @@ internal class NIMotion(private val animations: List<NIMotionAnimation>) {
 
     val scales: Boolean get() = scaling != null
 
-    /** How far the translation has moved since the layout. */
-    fun offset(pageTime: Double): Pair<Double, Double> {
-        val translation = translation ?: return 0.0 to 0.0
-        val now = translation.at(pageTime)
-        return (now[0] - translation.inLayout[0]) to (now[1] - translation.inLayout[1])
+    /** Whether scrolling `scroller` (the document when null) moves it. */
+    fun followsScroll(scroller: String?): Boolean =
+        animations.any { it.timeline != null && it.timeline.scroller == scroller }
+
+    /** Whether a touch drags it. */
+    val dragged: Boolean get() = drag != null
+
+    /** How far the translation, and the touch dragging it, have moved it since the layout. */
+    fun offset(time: NIMotionTime): Pair<Double, Double> {
+        val (dragX, dragY) = time.touch?.let { drag?.offset(it) } ?: (0.0 to 0.0)
+        val translation = translation ?: return dragX to dragY
+        val now = translation.at(time)
+        return (now[0] - translation.inLayout[0] + dragX) to (now[1] - translation.inLayout[1] + dragY)
     }
 
     /** The scale about this motion's origin, relative to the one the layout drew at. */
-    fun scale(pageTime: Double): Pair<Double, Double> {
+    fun scale(time: NIMotionTime): Pair<Double, Double> {
         val scaling = scaling ?: return 1.0 to 1.0
         val (fromX, fromY) = scaling.inLayout
         if (fromX <= 0.0 || fromY <= 0.0) return 1.0 to 1.0
-        val now = scaling.at(pageTime)
+        val now = scaling.at(time)
         return (now[0] / fromX) to (now[1] / fromY)
     }
 
-    fun opacity(pageTime: Double): Double? = fade?.at(pageTime)?.get(0)?.coerceIn(0.0, 1.0)
+    fun opacity(time: NIMotionTime): Double? = fade?.at(time)?.get(0)?.coerceIn(0.0, 1.0)
 
-    fun runsAfter(pageTime: Double): Boolean = animations.any { it.runsAfter(pageTime) }
+    fun runsAfter(time: NIMotionTime): Boolean = animations.any { it.runsAfter(time) }
 }

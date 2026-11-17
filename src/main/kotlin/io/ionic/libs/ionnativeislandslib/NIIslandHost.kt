@@ -12,6 +12,8 @@ import android.graphics.PorterDuff
 import android.graphics.PorterDuffXfermode
 import android.graphics.Rect
 import android.graphics.Region
+import android.graphics.RenderEffect
+import android.graphics.RenderNode
 import android.graphics.Shader
 import android.os.Build
 import android.view.MotionEvent
@@ -34,6 +36,9 @@ internal data class NITint(
     val color: Int,
     val alphaStops: List<Pair<Float, Double>>? = null,
 )
+
+/** Where the island is drawn blurred, by `radius` px of standard deviation. */
+internal data class NIBlur(val region: NIVisualCutout, val radius: Float)
 
 internal data class NIVisualCutout(
     val left: Float,
@@ -138,13 +143,16 @@ internal class NativeIslandHost(
     private val bodyAnimationMatrix = Matrix()
     private val matrixValues = FloatArray(9)
     /** Where the body's px land in the host's, as drawn: below API 29 without skew. */
-    private var bodyMatrix = NIAffine.IDENTITY
-    private var givenBodyMatrix: NIAffine? = null
+    private var bodyMatrix = NIPlaneMap.IDENTITY
+    private var givenBodyMatrix: NIPlaneMap? = null
     private var cutouts: List<NIVisualCutout> = emptyList()
     private var tints: List<NITint> = emptyList()
     private var tintShaders: List<TintShader?> = emptyList()
     private val tintMatrix = Matrix()
     private val tintPaint = Paint().apply { xfermode = PorterDuffXfermode(PorterDuff.Mode.SRC_ATOP) }
+    private var blurs: List<NIBlur> = emptyList()
+    /** One recording of the island per blur, each drawn through its own blur. */
+    private val blurNodes = ArrayList<RenderNode>()
     private var scrollports: List<NIVisualCutout> = emptyList()
     private var givenScrollports: List<NIVisualCutout> = emptyList()
     private var viewport: NIVisualCutout? = null
@@ -206,7 +214,7 @@ internal class NativeIslandHost(
      * Covers `width` x `height` screen px from (`left`, `top`), and draws the island's px there by
      * `matrix`, from the host's top-left.
      */
-    fun place(left: Float, top: Float, width: Int, height: Int, matrix: NIAffine) {
+    fun place(left: Float, top: Float, width: Int, height: Int, matrix: NIPlaneMap) {
         translationX = left
         translationY = top
         cover(width, height)
@@ -229,7 +237,7 @@ internal class NativeIslandHost(
         body.rotation = Math.toDegrees(angle.toDouble()).toFloat()
         body.translationX = matrix.e
         body.translationY = matrix.f
-        bodyMatrix = NIAffine(cos(angle) * scaleX, sin(angle) * scaleX, -sin(angle) * scaleY, cos(angle) * scaleY, matrix.e, matrix.f)
+        bodyMatrix = NIPlaneMap(cos(angle) * scaleX, sin(angle) * scaleX, -sin(angle) * scaleY, cos(angle) * scaleY, matrix.e, matrix.f)
     }
 
     /**
@@ -249,11 +257,11 @@ internal class NativeIslandHost(
         }
     }
 
-    private fun NIAffine.values(): FloatArray =
+    private fun NIPlaneMap.values(): FloatArray =
         matrixValues.also {
             it[0] = a; it[1] = c; it[2] = e
             it[3] = b; it[4] = d; it[5] = f
-            it[6] = 0f; it[7] = 0f; it[8] = 1f
+            it[6] = g; it[7] = h; it[8] = 1f
         }
 
     /**
@@ -265,9 +273,11 @@ internal class NativeIslandHost(
         tints: List<NITint>,
         scrollports: List<NIVisualCutout>,
         viewport: NIVisualCutout,
+        blurs: List<NIBlur> = emptyList(),
     ) {
         setCutouts(cutouts)
         setTints(tints)
+        setBlurs(blurs)
         setScrollports(scrollports)
         setProtectedClip(viewport)
     }
@@ -357,6 +367,12 @@ internal class NativeIslandHost(
         invalidate()
     }
 
+    private fun setBlurs(value: List<NIBlur>) {
+        if (blurs == value) return
+        blurs = value
+        invalidate()
+    }
+
     private fun setScrollports(value: List<NIVisualCutout>) {
         givenScrollports = value
         val clipping = value.filterNot { it.clips.isEmpty() && it.containsBox(width.toFloat(), height.toFloat()) }
@@ -421,11 +437,11 @@ internal class NativeIslandHost(
 
     private fun drawTinted(canvas: Canvas) {
         if (tints.isEmpty()) {
-            super.dispatchDraw(canvas)
+            drawBlurred(canvas)
             return
         }
         val layer = canvas.saveLayer(0f, 0f, width.toFloat(), height.toFloat(), null)
-        super.dispatchDraw(canvas)
+        drawBlurred(canvas)
         for ((index, tint) in tints.withIndex()) {
             regionPath(tint.region, shapePath)
             val gradient = tintShaders[index]?.shader
@@ -439,6 +455,28 @@ internal class NativeIslandHost(
             canvas.drawPath(shapePath, tintPaint)
         }
         canvas.restoreToCount(layer)
+    }
+
+    /**
+     * Draws the island, then over each blur region the island again through that blur: the page's
+     * backdrop filter above it cannot reach a view under the WebView. The recording reuses the
+     * island's display lists, so it follows the island's own drawing.
+     */
+    private fun drawBlurred(canvas: Canvas) {
+        super.dispatchDraw(canvas)
+        if (blurs.isEmpty() || Build.VERSION.SDK_INT < Build.VERSION_CODES.S || !canvas.isHardwareAccelerated) return
+        while (blurNodes.size < blurs.size) blurNodes.add(RenderNode("NativeIslandBlur"))
+        for ((index, blur) in blurs.withIndex()) {
+            val node = blurNodes[index]
+            node.setPosition(0, 0, width, height)
+            super.dispatchDraw(node.beginRecording())
+            node.endRecording()
+            // A blur radius r draws a standard deviation of 0.57735 r + 0.5.
+            val radius = ((blur.radius - 0.5f) / 0.57735f).coerceAtLeast(0f)
+            node.setRenderEffect(RenderEffect.createBlurEffect(radius, radius, Shader.TileMode.DECAL))
+            regionPath(blur.region, shapePath)
+            canvas.withClip(shapePath) { drawRenderNode(node) }
+        }
     }
 
     /** Sets `path` to `region`, cut to its clips. */

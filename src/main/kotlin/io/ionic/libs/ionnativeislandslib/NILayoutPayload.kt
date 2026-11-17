@@ -18,12 +18,13 @@ internal object NILayoutPayload {
         val scrollContainers = envelope.opt("scrollContainers") as JSONArray
         val motions = envelope.optJSONArray("motions")
         val tints = envelope.optJSONObject("tints")
+        val blurs = envelope.optJSONObject("blurs")
         val generations = NativeIslandsBridgeValidator.readGenerations(envelope, "layoutSeq", "offsetSeq")
         if (generations == null) {
             failure("invalid_request", "layout generations must be non-negative integers sent together")
             return null
         }
-        validate(components, order, exclusions, cutouts, scrollContainers, motions, tints)?.let {
+        validate(components, order, exclusions, cutouts, scrollContainers, motions, tints, blurs)?.let {
             failure("invalid_request", it)
             return null
         }
@@ -33,6 +34,7 @@ internal object NILayoutPayload {
             exclusions = regions(exclusions),
             cutouts = regions(cutouts),
             tints = tints?.let(::regions).orEmpty(),
+            blurs = blurs?.let(::regions).orEmpty(),
             scrollContainers = List(scrollContainers.length()) { scrollContainer(scrollContainers.getJSONObject(it)) },
             motions = NIMotionPayload.parse(motions),
             canvasColor = envelope.optString("canvasColor").takeIf(String::isNotEmpty),
@@ -52,6 +54,7 @@ internal object NILayoutPayload {
         scrollContainers: JSONArray,
         motions: JSONArray?,
         tints: JSONObject?,
+        blurs: JSONObject?,
     ): String? {
         val (motionIds, motionsError) = NIMotionPayload.validate(motions)
         if (motionsError != null) return motionsError
@@ -76,7 +79,8 @@ internal object NILayoutPayload {
         if (ordered != declared.activeIds) {
             return "paint order must contain every active component and no inactive components"
         }
-        val regionKinds = listOfNotNull("exclusion" to exclusions, "cutout" to cutouts, tints?.let { "tint" to it })
+        val regionKinds =
+            listOfNotNull("exclusion" to exclusions, "cutout" to cutouts, tints?.let { "tint" to it }, blurs?.let { "blur" to it })
         for ((name, regions) in regionKinds) {
             regionsError(name, regions, declared.ids, scrollContainerPaths, declared.motionDependencies, motionIds)
                 ?.let { return it }
@@ -241,6 +245,9 @@ internal object NILayoutPayload {
         if (name == "tint" && region.has("alphaStops") && alphaStopsFrom(region.opt("alphaStops")) == null) {
             return "$label has invalid alphaStops"
         }
+        if (name == "blur" && (finiteNumber(region.opt("radius")) ?: 0.0) <= 0.0) {
+            return "$label has an invalid radius"
+        }
         if (region.has("sticky")) {
             NIGeometryValidation.stickyError(region.opt("sticky"), scrollPath, coordinateSpace)
                 ?.let { return "$label $it" }
@@ -266,6 +273,10 @@ internal object NILayoutPayload {
             }
             val rect = value.optJSONObject("rect") ?: return "scroll container '$id' rect must be an object"
             if (!NIGeometryValidation.validRect(rect)) return "scroll container '$id' has an invalid rect"
+            if (value.has("sticky")) {
+                NIGeometryValidation.stickyError(value.opt("sticky"), scrollPath, value.optString("coordinateSpace", "document"))
+                    ?.let { return "scroll container '$id' $it" }
+            }
             val contentWidth = finiteNumber(value.opt("contentWidth"))
                 ?: return "scroll container '$id' has an invalid contentWidth"
             val contentHeight = finiteNumber(value.opt("contentHeight"))
@@ -326,10 +337,11 @@ internal object NILayoutPayload {
         transform = value.optJSONObject("transform")?.let { transform ->
             val size = transform.getJSONArray("size")
             val matrix = floats(transform.getJSONArray("matrix"))
+            val perspective = transform.optJSONArray("perspective")?.let(::floats) ?: listOf(0f, 0f)
             NITransform(
                 size.getDouble(0).toFloat(),
                 size.getDouble(1).toFloat(),
-                NIAffine(matrix[0], matrix[1], matrix[2], matrix[3], matrix[4], matrix[5]),
+                NIPlaneMap(matrix[0], matrix[1], matrix[2], matrix[3], matrix[4], matrix[5], perspective[0], perspective[1]),
             )
         },
         sticky = value.optJSONObject("sticky")?.let(::stickyFrom),
@@ -351,7 +363,8 @@ internal object NILayoutPayload {
         motionPath = NIMotionPayload.path(value.opt("motionPath")),
         motionOrigins = NIMotionPayload.origins(value.opt("motionOrigins")),
         coordinateSpace = NICoordinateSpace.of(value.optString("coordinateSpace")),
-        linear = value.optJSONArray("linear")?.let(::floats)?.let { NIAffine(it[0], it[1], it[2], it[3]) } ?: NIAffine.IDENTITY,
+        linear = value.optJSONArray("linear")?.let(::floats)?.let { NIPlaneMap(it[0], it[1], it[2], it[3]) } ?: NIPlaneMap.IDENTITY,
+        sticky = value.optJSONObject("sticky")?.let(::stickyFrom),
     )
 
     private fun regions(values: JSONObject): Map<String, List<NIRegion>> {
@@ -371,6 +384,7 @@ internal object NILayoutPayload {
         motionOrigins = NIMotionPayload.origins(value.opt("motionOrigins")),
         color = colorFrom(value.opt("color")),
         alphaStops = alphaStopsFrom(value.opt("alphaStops")),
+        blurRadius = value.takeIf { it.has("radius") }?.getDouble("radius")?.toFloat(),
         sticky = value.optJSONObject("sticky")?.let(::stickyFrom),
     )
 
@@ -384,6 +398,7 @@ internal object NILayoutPayload {
             right = inset("right"),
             bottom = inset("bottom"),
             left = inset("left"),
+            within = sticky.optJSONObject("within")?.let(::stickyFrom),
         )
     }
 

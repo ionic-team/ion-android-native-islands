@@ -24,6 +24,16 @@ class NIStickyTest {
     }
 
     @Test
+    fun `a sticky box inside another sticks inside the block the outer one has moved`() {
+        // A 300 high sidebar stuck at the top until its block ends, holding a box sticking 20 below.
+        val sidebar = header.copy(natural = rect(0f, 100f, 400f, 300f), bounds = rect(0f, 0f, 400f, 600f))
+        val label = header.copy(natural = rect(0f, 350f, 400f, 40f), bounds = rect(0f, 100f, 400f, 300f), top = 20f, within = sidebar)
+
+        assertEquals(0f to 200f, label.offset(rect(0f, 500f, 400f, 800f)))
+        assertEquals(0f to 210f, label.offset(rect(0f, 560f, 400f, 800f)))
+    }
+
+    @Test
     fun `a sticky box stays inside its containing block`() {
         val section = header.copy(bounds = rect(0f, 0f, 400f, 500f))
 
