@@ -26,7 +26,7 @@ object NativeIslandsRegistry {
         factory: (Context, Activity) -> NativeIsland,
     ) = register(componentName, accessibility, false, factory)
 
-    /** Registering a name again keeps the first factory; it must repeat the same options. */
+    /** Registering a name again replaces its factory; it must repeat the same options. */
     @JvmStatic
     @Synchronized
     fun register(
@@ -39,16 +39,14 @@ object NativeIslandsRegistry {
             "componentName must be a valid native component identifier"
         }
         val existing = entries[componentName]
-        if (existing == null) {
-            entries[componentName] = Entry(accessibility, requiresUnobscuredSurface, factory)
-            return
-        }
         require(
-            existing.accessibility == accessibility &&
+            existing == null ||
+                existing.accessibility == accessibility &&
                 existing.requiresUnobscuredSurface == requiresUnobscuredSurface,
         ) {
             "native component '$componentName' is already registered with different options"
         }
+        entries[componentName] = Entry(accessibility, requiresUnobscuredSurface, factory)
     }
 
     /**
