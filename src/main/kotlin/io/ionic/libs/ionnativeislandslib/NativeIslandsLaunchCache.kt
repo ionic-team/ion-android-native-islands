@@ -89,6 +89,7 @@ internal object NativeIslandsLaunchCache {
                 )
                 .put("properties", NativeIslandsJson.toJson(entry.properties))
             if (!component.portal.isNullOrEmpty()) item.put("portal", component.portal)
+            if (!component.transitionTag.isNullOrEmpty()) item.put("transitionTag", component.transitionTag)
             entriesArray.put(item)
         }
         if (entriesArray.length() == 0) return null
@@ -127,6 +128,7 @@ internal object NativeIslandsLaunchCache {
                 coordinateSpace = NICoordinateSpace.of(raw.optString("coordinateSpace")),
                 opacity = raw.optDouble("opacity", 1.0).toFloat().coerceIn(0f, 1f),
                 portal = NILayoutPayload.portalFrom(raw),
+                transitionTag = NILayoutPayload.transitionTagFrom(raw),
             )
             val properties = NativeIslandsJson.objectToMap(raw.optJSONObject("properties") ?: JSONObject())
             entries.add(Entry(component, properties))

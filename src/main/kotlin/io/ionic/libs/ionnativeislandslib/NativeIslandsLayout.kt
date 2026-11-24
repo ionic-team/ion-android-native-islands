@@ -24,6 +24,7 @@ internal data class IslandComponent(
     val opacity: Float = 1f,
     val motionPath: List<String> = emptyList(),
     val portal: String? = null,
+    val transitionTag: String? = null,
     val motionOrigins: List<Pair<Float, Float>> = emptyList(),
     /** How the page draws the island's own box onto `rect`; null when it draws it at `rect`. */
     val transform: NITransform? = null,

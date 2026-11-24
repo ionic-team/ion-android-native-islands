@@ -151,4 +151,23 @@ class NIContainerGeometryTest {
         assertTrue(NIVisualCutout(-40f, -5f, 140f, 205f, NICornerRadii(30f)).containsBox(100f, 200f))
         assertFalse(NIVisualCutout(-5f, -5f, 105f, 205f, NICornerRadii(30f)).containsBox(100f, 200f))
     }
+
+    @Test
+    fun `offscreen culling intersects scrollports and inflated viewport with prewarm margin`() {
+        assertEquals(96f, NIContainerGeometry.prewarmMargin(400f, density = 2f))
+        assertEquals(300f, NIContainerGeometry.prewarmMargin(2000f, density = 2f))
+
+        val viewport = NIViewRect(0f, 0f, 400f, 800f)
+        val margin = 120f
+        assertTrue(NIContainerGeometry.intersectsViewport(NIViewRect(10f, 919f, 110f, 999f), emptyList(), viewport, margin))
+        assertFalse(NIContainerGeometry.intersectsViewport(NIViewRect(10f, 920f, 110f, 1000f), emptyList(), viewport, margin))
+        assertFalse(
+            NIContainerGeometry.intersectsViewport(
+                NIViewRect(10f, 400f, 110f, 480f),
+                listOf(NIViewRect(0f, 0f, 400f, 300f)),
+                viewport,
+                margin,
+            ),
+        )
+    }
 }

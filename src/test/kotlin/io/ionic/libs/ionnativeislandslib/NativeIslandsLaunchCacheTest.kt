@@ -16,6 +16,7 @@ class NativeIslandsLaunchCacheTest {
             coordinateSpace = NICoordinateSpace.VIEWPORT,
             opacity = 0.9f,
             portal = "card:weather",
+            transitionTag = "hero-weather",
         )
         val snapshot = NativeIslandsLaunchCache.Snapshot(
             canvasColor = "#10141c",

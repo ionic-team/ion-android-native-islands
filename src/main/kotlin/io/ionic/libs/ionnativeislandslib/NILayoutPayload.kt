@@ -139,6 +139,12 @@ internal object NILayoutPayload {
                 return "component '$id' has an invalid portal"
             }
         }
+        if (component.has("transitionTag") && !component.isNull("transitionTag")) {
+            val transitionTag = component.opt("transitionTag") as? String
+            if (transitionTag == null || !validIdentifier(transitionTag)) {
+                return "component '$id' has an invalid transitionTag"
+            }
+        }
         motionError(component, motionIds, "component '$id'")?.let { return it }
         if (component.has("transform")) {
             NIGeometryValidation.transformError(component.opt("transform"))?.let { return "component '$id' $it" }
@@ -350,6 +356,7 @@ internal object NILayoutPayload {
         plane = NIHostPlane.of(value.getString("plane")),
         coordinateSpace = NICoordinateSpace.of(value.getString("coordinateSpace")),
         portal = portalFrom(value),
+        transitionTag = transitionTagFrom(value),
     )
 
     private fun scrollContainer(value: JSONObject) = NIScrollContainer(
@@ -444,9 +451,14 @@ internal object NILayoutPayload {
         )
 
     /** A component's portal; null when it has none. */
-    fun portalFrom(value: JSONObject): String? =
-        // Android's optString reads a JSON null as "null", which would name a portal.
-        if (value.isNull("portal")) null else value.optString("portal").takeIf(String::isNotEmpty)
+    fun portalFrom(value: JSONObject): String? = optionalString(value, "portal")
+
+    /** A component's transition tag; null when it has none. */
+    fun transitionTagFrom(value: JSONObject): String? = optionalString(value, "transitionTag")
+
+    // Android's optString reads a JSON null as "null", which would name a value.
+    private fun optionalString(value: JSONObject, key: String): String? =
+        if (value.isNull(key)) null else value.optString(key).takeIf(String::isNotEmpty)
 
     private fun floats(values: JSONArray): List<Float> =
         List(values.length()) { index -> values.getDouble(index).toFloat() }

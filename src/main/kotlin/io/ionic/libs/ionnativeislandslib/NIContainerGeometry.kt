@@ -132,6 +132,25 @@ internal object NIContainerGeometry {
             bottom = minOf(left.bottom, right.bottom),
         )
     }
+
+    fun prewarmMargin(viewportHeight: Float, density: Float): Float =
+        maxOf(48f * density, 0.15f * viewportHeight)
+
+    fun intersectsViewport(
+        box: NIViewRect,
+        scrollports: List<NIViewRect>,
+        viewport: NIViewRect,
+        margin: Float,
+    ): Boolean {
+        var visible = box
+        for (scrollport in scrollports) {
+            visible = intersection(visible, scrollport) ?: return false
+        }
+        return visible.right > viewport.left - margin &&
+            visible.left < viewport.right + margin &&
+            visible.bottom > viewport.top - margin &&
+            visible.top < viewport.bottom + margin
+    }
 }
 
 internal data class NIOutlineShape(

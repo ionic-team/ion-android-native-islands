@@ -33,6 +33,9 @@ import kotlin.math.hypot
 import kotlin.math.roundToInt
 import kotlin.math.sin
 
+/** Past any screen, so a culled host's SurfaceView surface is off screen too, whatever clips it. */
+private const val CULLED_TRANSLATION_PX = -100_000f
+
 internal data class NITint(
     val region: NIVisualCutout,
     val color: Int,
@@ -127,6 +130,29 @@ internal object NIProtectedClipGeometry {
     }
 }
 
+internal interface NIPlacementHost {
+    val isStowed: Boolean
+    val isCulled: Boolean
+    var hostTransitionName: String?
+    var islandAlpha: Float
+
+    fun stow()
+
+    fun cull()
+
+    fun layOutBody(width: Int, height: Int, radii: NICornerRadii)
+
+    fun place(left: Float, top: Float, width: Int, height: Int, matrix: NIPlaneMap)
+
+    fun clip(
+        cutouts: List<NIVisualCutout>,
+        tints: List<NITint>,
+        scrollports: List<NIVisualCutout>,
+        viewport: NIVisualCutout,
+        blurs: List<NIBlur> = emptyList(),
+    )
+}
+
 /**
  * Holds one island where the container places it: an axis-aligned frame on the island's screen
  * box, which cuts, tints and clips it there, around a body that draws the island's own box turned,
@@ -137,7 +163,7 @@ internal class NativeIslandHost(
     view: View,
     accessibility: NativeIslandAccessibility,
     private var protectedSurface: Boolean,
-) : FrameLayout(context) {
+) : FrameLayout(context), NIPlacementHost {
     /** A tint's gradient, drawn across a unit height and stretched over the tint each frame. */
     private class TintShader(val color: Int, val stops: List<Pair<Float, Double>>, val shader: Shader)
 
@@ -163,6 +189,25 @@ internal class NativeIslandHost(
     private val visibleRect = Rect()
     /** The visible rect the protected surface was last given; null before it is given one. */
     private var sentVisibleRect: Rect? = null
+
+    override var isStowed: Boolean = true
+        private set
+
+    override var isCulled: Boolean = false
+        private set
+
+    override var hostTransitionName: String?
+        get() = transitionName
+        set(value) {
+            transitionName = value
+        }
+
+    // The page's opacity goes on the body: the host's own alpha is left to whoever animates it by transitionName.
+    override var islandAlpha: Float
+        get() = body.alpha
+        set(value) {
+            body.alpha = value
+        }
 
     init {
         visibility = GONE
@@ -194,15 +239,19 @@ internal class NativeIslandHost(
      * Hides the host but keeps it laid out: coming back from GONE lays out its whole subtree again
      * in the frame a page slides back over it.
      */
-    fun stow() {
+    override fun stow() {
+        isStowed = true
+        transitionName = null
         if (!isGone) visibility = INVISIBLE
-        alpha = 1f
+        body.alpha = 1f
         setCutouts(emptyList())
         setScrollports(emptyList())
     }
 
-    /** Lays the island out at its own size, `width` x `height` px, its corners rounded to `radii`. */
-    fun layOutBody(width: Int, height: Int, radii: NICornerRadii) {
+    /** Shows the island, laid out at its own size, `width` x `height` px, its corners rounded to `radii`. */
+    override fun layOutBody(width: Int, height: Int, radii: NICornerRadii) {
+        isStowed = false
+        visibility = VISIBLE
         val layoutParams = body.layoutParams
         if (layoutParams.width != width || layoutParams.height != height) {
             layoutParams.width = width
@@ -216,7 +265,8 @@ internal class NativeIslandHost(
      * Covers `width` x `height` screen px from (`left`, `top`), and draws the island's px there by
      * `matrix`, from the host's top-left.
      */
-    fun place(left: Float, top: Float, width: Int, height: Int, matrix: NIPlaneMap) {
+    override fun place(left: Float, top: Float, width: Int, height: Int, matrix: NIPlaneMap) {
+        isCulled = false
         translationX = left
         translationY = top
         cover(width, height)
@@ -240,6 +290,14 @@ internal class NativeIslandHost(
         body.translationX = matrix.e
         body.translationY = matrix.f
         bodyMatrix = NIPlaneMap(cos(angle) * scaleX, sin(angle) * scaleX, -sin(angle) * scaleY, cos(angle) * scaleY, matrix.e, matrix.f)
+    }
+
+    /** Moves the host far off screen until placed again, still VISIBLE so a SurfaceView in it keeps its surface. */
+    override fun cull() {
+        if (isCulled) return
+        isCulled = true
+        translationX = CULLED_TRANSLATION_PX
+        translationY = CULLED_TRANSLATION_PX
     }
 
     /**
@@ -270,12 +328,12 @@ internal class NativeIslandHost(
      * Cuts `cutouts` out of the island, paints `tints` on it, clips it to `scrollports`, and tells a
      * protected surface what of it shows inside `viewport`; all in the host's own pixels.
      */
-    fun clip(
+    override fun clip(
         cutouts: List<NIVisualCutout>,
         tints: List<NITint>,
         scrollports: List<NIVisualCutout>,
         viewport: NIVisualCutout,
-        blurs: List<NIBlur> = emptyList(),
+        blurs: List<NIBlur>,
     ) {
         setCutouts(cutouts)
         setTints(tints)

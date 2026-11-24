@@ -15,7 +15,6 @@ import android.webkit.WebView
 import android.widget.FrameLayout
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
-import androidx.core.view.isVisible
 import kotlin.math.abs
 import kotlin.math.ceil
 import kotlin.math.floor
@@ -273,17 +272,7 @@ internal class NativeIslandsContainer(
 
     /** Lays `component`'s island out at its own size and shape for `rect`; [place] puts it on screen. */
     private fun layOut(component: IslandComponent, rect: IslandRect, host: NativeIslandHost) {
-        host.visibility = View.VISIBLE
-        val transform = component.transform
-        // An underlay drawn square reaches past its box, under the page's edge.
-        val bleed = if (transform == null && component.plane == NIHostPlane.UNDERLAY) UNDERLAY_BLEED_PX else 0
-        val width = transform?.width ?: rect.width
-        val height = transform?.height ?: rect.height
-        host.layOutBody(
-            (width * density).roundToInt() + bleed,
-            (height * density).roundToInt() + bleed,
-            rect.cornerRadii.fitted(width, height) * density,
-        )
+        NIHostPlacement.layOut(host, component, rect, density)
     }
 
     /** Puts each island on its plane, in the page's paint order. */
@@ -464,105 +453,18 @@ internal class NativeIslandsContainer(
     }
 
     private fun repositionHosts(ids: Iterable<String>, projection: NIScreenProjection) {
-        for (id in ids) {
-            val host = hosts[id] ?: continue
-            if (host.visibility != View.VISIBLE) continue
-            val component = components[id] ?: continue
-            val rect = component.shownRect ?: continue
-            place(id, host, component, rect, projection)
-        }
-        notifyVisibility(ids, projection)
-    }
-
-    /** Moves `host` over where the page draws `component` now, draws the island there as the page does, then clips it. */
-    private fun place(
-        id: String,
-        host: NativeIslandHost,
-        component: IslandComponent,
-        rect: IslandRect,
-        projection: NIScreenProjection,
-    ) {
-        host.alpha = component.opacity * projection.opacity(component.motionPath).toFloat()
-        val drawn = projection.drawn(component, rect)
-        val underlay = component.plane == NIHostPlane.UNDERLAY
-        val bleed = if (underlay) UNDERLAY_BLEED_PX else 0
-        val placed = snapped(drawn.box, underlay)
-        val width = ceil(placed.right - placed.left).toInt() + bleed
-        val height = ceil(placed.bottom - placed.top).toInt() + bleed
-        host.place(placed.left, placed.top, width, height, drawn.matrix * NIPlaneMap.scale(1f / density, 1f / density))
-        clip(id, host, component, placed, projection)
-    }
-
-    /** Cuts the page's holes and tints into a host placed at `placed`, and clips it to its scrollports and clips. */
-    private fun clip(
-        id: String,
-        host: NativeIslandHost,
-        component: IslandComponent,
-        placed: NIViewRect,
-        projection: NIScreenProjection,
-    ) {
-        val left = placed.left
-        val top = placed.top
-        host.clip(
-            cutouts = layout.cutouts[id].orEmpty().mapNotNull { region ->
-                if (projection.fadedOut(region.motionPath)) null else projection.region(region).asCutout(left, top)
-            },
-            tints = layout.tints[id].orEmpty().mapNotNull { region ->
-                val color = region.color ?: return@mapNotNull null
-                val projected = projection.region(region)
-                if (!NIContainerGeometry.intersects(placed, projected.rect)) return@mapNotNull null
-                NITint(projected.asCutout(left, top), color.argb(projection.opacity(region.motionPath)), region.alphaStops)
-            },
-            blurs = layout.blurs[id].orEmpty().mapNotNull { region ->
-                val radius = region.blurRadius ?: return@mapNotNull null
-                val projected = projection.region(region)
-                if (projection.fadedOut(region.motionPath) || !NIContainerGeometry.intersects(placed, projected.rect)) {
-                    return@mapNotNull null
-                }
-                NIBlur(projected.asCutout(left, top), radius * projection.scale)
-            },
-            scrollports = NIVisualCutoutGeometry.localize(left, top, projection.scrollports(component.scrollPath)) +
-                component.clips.map { projection.region(it).asCutout(left, top) },
-            viewport = NIVisualCutoutGeometry.localizeOne(left, top, projection.viewport),
+        NIHostPlacement.repositionHosts(
+            ids = ids,
+            hosts = hosts,
+            components = components,
+            layout = layout,
+            projection = projection,
+            density = density,
+            visibleIds = visibleIds,
+            onIslandVisibility = attachment?.onIslandVisibility,
         )
-    }
-
-    /** `screenRect` moved onto whole pixels: an underlay down and left, under its bleed. */
-    private fun snapped(screenRect: NIViewRect, underlay: Boolean): NIViewRect {
-        val left = if (underlay) floor(screenRect.left) else Math.round(screenRect.left).toFloat()
-        val top = if (underlay) floor(screenRect.top) else Math.round(screenRect.top).toFloat()
-        return screenRect.copy(
-            left = left,
-            top = top,
-            right = left + (screenRect.right - screenRect.left),
-            bottom = top + (screenRect.bottom - screenRect.top),
-        )
-    }
-
-    private fun notifyVisibility(ids: Iterable<String>, projection: NIScreenProjection) {
-        val onIslandVisibility = attachment?.onIslandVisibility ?: return
-        val margin = projection.viewport.bottom * 0.5f
-        for (id in ids) {
-            val host = hosts[id] ?: continue
-            val component = components[id]
-            val visible = host.isVisible && component != null && nearScreen(component, projection, margin)
-            if (visible != (id in visibleIds)) {
-                if (visible) visibleIds.add(id) else visibleIds.remove(id)
-                onIslandVisibility(id, visible)
-            }
-        }
-    }
-
-    /** Whether what shows of `component` through its scrollports is within `margin` of the screen. */
-    private fun nearScreen(component: IslandComponent, projection: NIScreenProjection, margin: Float): Boolean {
-        val rect = component.shownRect ?: return false
-        var visible = projection.drawn(component, rect).box
-        for (scrollport in projection.scrollports(component.scrollPath)) {
-            visible = NIContainerGeometry.intersection(visible, scrollport) ?: return false
-        }
-        val screen = projection.viewport
-        return visible.right > -margin && visible.left < screen.right + margin &&
-            visible.bottom > -margin && visible.top < screen.bottom + margin
+        // A culled host is far off screen: a gesture it holds would follow the finger there.
+        for (id in ids) hosts[id]?.takeIf { it.isCulled }?.let(touches::detach)
     }
 
     // A gesture over the WebView goes to the island it lands on or to the page; with no island, past this plane.
@@ -637,7 +539,9 @@ internal class NativeIslandsContainer(
             val rect = component.shownRect ?: continue
             if (
                 host.visibility != View.VISIBLE ||
+                host.isCulled ||
                 host.alpha == 0f ||
+                host.islandAlpha == 0f ||
                 !projection.drawn(component, rect).covers(x, y) ||
                 projection.scrollports(component.scrollPath).any { !it.contains(x, y) } ||
                 component.clips.any { !projection.region(it).covers(x, y) }
@@ -666,5 +570,149 @@ internal class NativeIslandsContainer(
             container.attach(webView, pageClock, onIslandVisibility)
             return container
         }
+    }
+}
+
+/** Placement and offscreen visibility culling for [NativeIslandsContainer]'s hosts. */
+internal object NIHostPlacement {
+    fun layOut(host: NIPlacementHost, component: IslandComponent, rect: IslandRect, density: Float) {
+        host.hostTransitionName = component.transitionTag
+        val transform = component.transform
+        // An underlay drawn square reaches past its box, under the page's edge.
+        val bleed = if (transform == null && component.plane == NIHostPlane.UNDERLAY) UNDERLAY_BLEED_PX else 0
+        val width = transform?.width ?: rect.width
+        val height = transform?.height ?: rect.height
+        host.layOutBody(
+            (width * density).roundToInt() + bleed,
+            (height * density).roundToInt() + bleed,
+            rect.cornerRadii.fitted(width, height) * density,
+        )
+    }
+
+    fun repositionHosts(
+        ids: Iterable<String>,
+        hosts: Map<String, NIPlacementHost>,
+        components: Map<String, IslandComponent>,
+        layout: NILayout,
+        projection: NIScreenProjection,
+        density: Float,
+        visibleIds: MutableSet<String>,
+        onIslandVisibility: ((String, Boolean) -> Unit)?,
+    ) {
+        for (id in ids) {
+            val host = hosts[id] ?: continue
+            if (host.isStowed) continue
+            val component = components[id] ?: continue
+            val rect = component.shownRect ?: continue
+            place(id, host, component, rect, projection, layout, density)
+        }
+        notifyVisibility(ids, hosts, components, projection, visibleIds, onIslandVisibility)
+    }
+
+    /** Moves `host` over where the page draws `component` now, or culls it when it is well off screen. */
+    private fun place(
+        id: String,
+        host: NIPlacementHost,
+        component: IslandComponent,
+        rect: IslandRect,
+        projection: NIScreenProjection,
+        layout: NILayout,
+        density: Float,
+    ) {
+        val drawn = projection.drawn(component, rect)
+        val scrollports = projection.scrollports(component.scrollPath)
+        val margin = NIContainerGeometry.prewarmMargin(projection.viewport.bottom, density)
+        if (!NIContainerGeometry.intersectsViewport(drawn.box, scrollports, projection.viewport, margin)) {
+            host.cull()
+            return
+        }
+        host.islandAlpha = component.opacity * projection.opacity(component.motionPath).toFloat()
+        val underlay = component.plane == NIHostPlane.UNDERLAY
+        val bleed = if (underlay) UNDERLAY_BLEED_PX else 0
+        val placed = snapped(drawn.box, underlay)
+        val width = ceil(placed.right - placed.left).toInt() + bleed
+        val height = ceil(placed.bottom - placed.top).toInt() + bleed
+        host.place(placed.left, placed.top, width, height, drawn.matrix * NIPlaneMap.scale(1f / density, 1f / density))
+        clip(id, host, component, placed, projection, scrollports, layout)
+    }
+
+    /** Cuts the page's holes and tints into a host placed at `placed`, and clips it to its scrollports and clips. */
+    private fun clip(
+        id: String,
+        host: NIPlacementHost,
+        component: IslandComponent,
+        placed: NIViewRect,
+        projection: NIScreenProjection,
+        scrollports: List<NIViewRect>,
+        layout: NILayout,
+    ) {
+        val left = placed.left
+        val top = placed.top
+        host.clip(
+            cutouts = layout.cutouts[id].orEmpty().mapNotNull { region ->
+                if (projection.fadedOut(region.motionPath)) null else projection.region(region).asCutout(left, top)
+            },
+            tints = layout.tints[id].orEmpty().mapNotNull { region ->
+                val color = region.color ?: return@mapNotNull null
+                val projected = projection.region(region)
+                if (!NIContainerGeometry.intersects(placed, projected.rect)) return@mapNotNull null
+                NITint(projected.asCutout(left, top), color.argb(projection.opacity(region.motionPath)), region.alphaStops)
+            },
+            blurs = layout.blurs[id].orEmpty().mapNotNull { region ->
+                val radius = region.blurRadius ?: return@mapNotNull null
+                val projected = projection.region(region)
+                if (projection.fadedOut(region.motionPath) || !NIContainerGeometry.intersects(placed, projected.rect)) {
+                    return@mapNotNull null
+                }
+                NIBlur(projected.asCutout(left, top), radius * projection.scale)
+            },
+            scrollports = NIVisualCutoutGeometry.localize(left, top, scrollports) +
+                component.clips.map { projection.region(it).asCutout(left, top) },
+            viewport = NIVisualCutoutGeometry.localizeOne(left, top, projection.viewport),
+        )
+    }
+
+    /** `screenRect` moved onto whole pixels: an underlay down and left, under its bleed. */
+    private fun snapped(screenRect: NIViewRect, underlay: Boolean): NIViewRect {
+        val left = if (underlay) floor(screenRect.left) else Math.round(screenRect.left).toFloat()
+        val top = if (underlay) floor(screenRect.top) else Math.round(screenRect.top).toFloat()
+        return screenRect.copy(
+            left = left,
+            top = top,
+            right = left + (screenRect.right - screenRect.left),
+            bottom = top + (screenRect.bottom - screenRect.top),
+        )
+    }
+
+    private fun notifyVisibility(
+        ids: Iterable<String>,
+        hosts: Map<String, NIPlacementHost>,
+        components: Map<String, IslandComponent>,
+        projection: NIScreenProjection,
+        visibleIds: MutableSet<String>,
+        onIslandVisibility: ((String, Boolean) -> Unit)?,
+    ) {
+        val listener = onIslandVisibility ?: return
+        val margin = projection.viewport.bottom * 0.5f
+        for (id in ids) {
+            val host = hosts[id] ?: continue
+            val component = components[id]
+            val visible = !host.isStowed && component != null && nearScreen(component, projection, margin)
+            if (visible != (id in visibleIds)) {
+                if (visible) visibleIds.add(id) else visibleIds.remove(id)
+                listener(id, visible)
+            }
+        }
+    }
+
+    /** Whether what shows of `component` through its scrollports is within `margin` of the screen. */
+    private fun nearScreen(component: IslandComponent, projection: NIScreenProjection, margin: Float): Boolean {
+        val rect = component.shownRect ?: return false
+        return NIContainerGeometry.intersectsViewport(
+            projection.drawn(component, rect).box,
+            projection.scrollports(component.scrollPath),
+            projection.viewport,
+            margin,
+        )
     }
 }

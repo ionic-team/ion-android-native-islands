@@ -50,6 +50,8 @@ class NativeIslandsLayoutValidationTest {
             "a scroller in a sticky box" to layout(
                 containers = containers().also { it.getJSONObject(1).put("sticky", sticky("outer")) },
             ),
+            "transitionTag string" to layout(component().put("transitionTag", "hero:card")),
+            "transitionTag null" to layout(component().put("transitionTag", JSONObject.NULL)),
         )
         for ((name, envelope) in accepted) assertNull(name, refusal(envelope))
 
@@ -62,6 +64,8 @@ class NativeIslandsLayoutValidationTest {
         assertEquals(listOf(180f to 70f), read(accepted.getValue("motion with scale origins")).components.single().motionOrigins)
         assertEquals("outer", read(accepted.getValue("a scroller in a sticky box")).scrollContainers[1].sticky?.scroller)
         assertEquals("inner", read(accepted.getValue("a sticky box inside another")).components.single().sticky?.within?.scroller)
+        assertEquals("hero:card", read(accepted.getValue("transitionTag string")).components.single().transitionTag)
+        assertNull(read(accepted.getValue("transitionTag null")).components.single().transitionTag)
     }
 
     @Test
@@ -113,6 +117,8 @@ class NativeIslandsLayoutValidationTest {
                 "clip 0 for 'map' scrollPath is inconsistent with scroll container 'inner'",
             layout(containers = containers().also { it.getJSONObject(1).put("linear", JSONArray(listOf(1, 0, 0))) }) to
                 "scroll container 'inner' has an invalid linear",
+            layout(component().put("transitionTag", "")) to "component 'map' has an invalid transitionTag",
+            layout(component().put("transitionTag", 42)) to "component 'map' has an invalid transitionTag",
         ) + badStops.map { layout(tints = tint(alphaStops = it)) to "tint 0 for 'map' has invalid alphaStops" }
         for ((envelope, reason) in refused) assertEquals(reason, refusal(envelope))
     }
