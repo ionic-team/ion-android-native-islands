@@ -84,11 +84,11 @@ and instance. Events from replaced or disposed components are ignored.
 implementations. Components that own active resources should use those callbacks
 to stop work while backgrounded, offscreen, or disposed.
 
-A component that implements `NativeIslandSurfaceClip` can be registered with
+A component with a protected system surface can be registered with
 `register(componentName, accessibility, requiresUnobscuredSurface = true, factory)`.
-The runtime tells it which rect is visible through `setVisibleRect`, and fails it
-with `unsupported_surface` when it is below the WebView or where page content takes
-its touches.
+The runtime clips its view, and every SurfaceView in it, to the part that is visible,
+and fails it with `unsupported_surface` when it is below the WebView or where page
+content takes its touches.
 
 A native host that places components itself, such as a list that recycles cells,
 can make one with `NativeIslandsRegistry.make(componentName, context, activity)`.

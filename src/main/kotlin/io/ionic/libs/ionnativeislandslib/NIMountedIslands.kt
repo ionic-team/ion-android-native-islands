@@ -22,7 +22,7 @@ internal interface NIIslandStage {
     val viewContext: Context
 
     /** Shows `view` as island `id`'s; `accessibility` applies when the island had no view on screen. */
-    fun setIslandView(id: String, view: View, accessibility: NativeIslandAccessibility, protectedSurface: NativeIslandSurfaceClip?)
+    fun setIslandView(id: String, view: View, accessibility: NativeIslandAccessibility, protectedSurface: Boolean)
 
     /** Takes island `id`'s view off screen, cancelling a gesture it owns. */
     fun removeIsland(id: String)
@@ -273,8 +273,7 @@ internal class NIMountedIslands(
         }
         entry(id).island = component
         bindEventSink(id, component)
-        val surface = if (registration.requiresUnobscuredSurface) component as? NativeIslandSurfaceClip else null
-        stage.setIslandView(id, component.view, registration.accessibility, surface)
+        stage.setIslandView(id, component.view, registration.accessibility, registration.requiresUnobscuredSurface)
         if (hostResumed) component.onResume() else component.onPause()
         return component
     }

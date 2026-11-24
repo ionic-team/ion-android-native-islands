@@ -33,7 +33,7 @@ class NIMountedIslandsTest {
             id: String,
             view: View,
             accessibility: NativeIslandAccessibility,
-            protectedSurface: NativeIslandSurfaceClip?,
+            protectedSurface: Boolean,
         ) {
             calls.add("show $id")
         }

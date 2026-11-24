@@ -17,7 +17,9 @@ import android.graphics.RenderNode
 import android.graphics.Shader
 import android.os.Build
 import android.view.MotionEvent
+import android.view.SurfaceView
 import android.view.View
+import android.view.ViewGroup
 import android.view.ViewOutlineProvider
 import android.widget.FrameLayout
 import androidx.core.graphics.withClip
@@ -134,7 +136,7 @@ internal class NativeIslandHost(
     context: Context,
     view: View,
     accessibility: NativeIslandAccessibility,
-    private var protectedSurface: NativeIslandSurfaceClip?,
+    private var protectedSurface: Boolean,
 ) : FrameLayout(context) {
     /** A tint's gradient, drawn across a unit height and stretched over the tint each frame. */
     private class TintShader(val color: Int, val stops: List<Pair<Float, Double>>, val shader: Shader)
@@ -179,7 +181,7 @@ internal class NativeIslandHost(
     }
 
     /** Shows `view` in place of the island's current view, keeping where and how the host is placed. */
-    fun replace(view: View, protectedSurface: NativeIslandSurfaceClip?) {
+    fun replace(view: View, protectedSurface: Boolean) {
         body.removeAllViews()
         body.addView(view, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
         this.protectedSurface = protectedSurface
@@ -296,19 +298,46 @@ internal class NativeIslandHost(
 
     private fun setProtectedClip(viewport: NIVisualCutout) {
         this.viewport = viewport
-        if (protectedSurface == null) return
+        if (!protectedSurface) return
         val visible = NIProtectedClipGeometry.visibleRect(width, height, viewport, scrollports, cutouts)
         if (visible == null) visibleRect.setEmpty() else inBody(visible, visibleRect)
         sendVisibleRect(visibleRect)
     }
 
-    /** Gives the protected surface its own copy of `rect`, when that changed. */
+    /** Clips a protected island to `rect`, when that changed. */
     private fun sendVisibleRect(rect: Rect) {
-        val surface = protectedSurface ?: return
-        if (rect == sentVisibleRect) return
-        val sent = Rect(rect)
-        sentVisibleRect = sent
-        surface.setVisibleRect(sent)
+        if (!protectedSurface || rect == sentVisibleRect) return
+        sentVisibleRect = Rect(rect)
+        clipProtectedSurface()
+    }
+
+    /**
+     * Clips the island's view, and every SurfaceView in it, to the visible rect. A SurfaceView draws
+     * in its own surface, which its parents' clips do not reach, and it can be added after the
+     * first layout, so this runs again on every layout.
+     */
+    private fun clipProtectedSurface() {
+        val rect = sentVisibleRect ?: return
+        val view = body.getChildAt(0) ?: return
+        if (view.clipBounds != rect) view.clipBounds = rect
+        clipSurfaceViews(view, rect, 0, 0)
+    }
+
+    private fun clipSurfaceViews(view: View, rect: Rect, left: Int, top: Int) {
+        if (view is SurfaceView) {
+            val clip = Rect(rect).apply { offset(-left, -top) }
+            if (view.clipBounds != clip) view.clipBounds = clip
+        }
+        if (view !is ViewGroup) return
+        for (index in 0 until view.childCount) {
+            val child = view.getChildAt(index)
+            clipSurfaceViews(child, rect, left + child.left - view.scrollX, top + child.top - view.scrollY)
+        }
+    }
+
+    override fun onLayout(changed: Boolean, left: Int, top: Int, right: Int, bottom: Int) {
+        super.onLayout(changed, left, top, right, bottom)
+        if (protectedSurface) clipProtectedSurface()
     }
 
     /**

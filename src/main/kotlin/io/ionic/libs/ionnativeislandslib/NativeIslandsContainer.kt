@@ -190,7 +190,7 @@ internal class NativeIslandsContainer(
         id: String,
         view: View,
         accessibility: NativeIslandAccessibility,
-        protectedSurface: NativeIslandSurfaceClip?,
+        protectedSurface: Boolean,
     ) {
         val host = hosts[id]
         if (host != null) {

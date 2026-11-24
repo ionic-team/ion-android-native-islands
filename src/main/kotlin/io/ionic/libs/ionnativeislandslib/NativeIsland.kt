@@ -1,6 +1,5 @@
 package io.ionic.libs.ionnativeislandslib
 
-import android.graphics.Rect
 import android.view.View
 
 /** A native component hosted in a web document. The runtime places it and routes its touches. */
@@ -17,8 +16,4 @@ interface NativeIsland {
 
 interface NativeIslandEventEmitting {
     var eventSink: ((event: String, payload: Map<String, Any?>) -> Unit)?
-}
-
-interface NativeIslandSurfaceClip {
-    fun setVisibleRect(rect: Rect?)
 }
