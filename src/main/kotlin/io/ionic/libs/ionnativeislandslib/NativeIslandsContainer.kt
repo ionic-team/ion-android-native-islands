@@ -2,6 +2,7 @@ package io.ionic.libs.ionnativeislandslib
 
 import android.annotation.SuppressLint
 import android.content.Context
+import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Rect
 import android.graphics.drawable.ColorDrawable
@@ -13,6 +14,7 @@ import android.view.ViewGroup
 import android.view.ViewTreeObserver
 import android.webkit.WebView
 import android.widget.FrameLayout
+import androidx.core.graphics.createBitmap
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import kotlin.math.abs
@@ -304,9 +306,28 @@ internal class NativeIslandsContainer(
 
     /** Stops following the page's motions while the host app is in the background, and catches up after. */
     fun setResumed(resumed: Boolean) {
+        val wasResumed = this.resumed
         this.resumed = resumed
         if (resumed) webView?.let(::repositionAll)
+        if (resumed && !wasResumed) webView?.let(::redrawWhenShown)
         followMotions()
+    }
+
+    /**
+     * Has the WebView draw the whole page again once its renderer is back on screen. Chromium can drop
+     * the redraw a renderer asks for as it is shown when the page was mid-frame as it was hidden, and
+     * with its tiles freed in the background the WebView then stays blank until input.
+     */
+    private fun redrawWhenShown(view: WebView) {
+        // The callback runs after the renderer's first frame on screen, past the dropped redraw.
+        view.postVisualStateCallback(0, object : WebView.VisualStateCallback() {
+            override fun onComplete(requestId: Long) {
+                if (!resumed || webView !== view) return
+                // A draw at another size makes the next draw on screen a full one.
+                view.draw(Canvas(createBitmap(1, 1)))
+                view.invalidate()
+            }
+        })
     }
 
     /** Whether one of `motions` moves island `id`: its box, a clip, cut or tint, or a scroller they sit in. */
