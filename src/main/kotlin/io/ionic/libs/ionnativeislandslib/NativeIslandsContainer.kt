@@ -67,6 +67,8 @@ internal class NativeIslandsContainer(
     private val documentScroll = NIDocumentScroll()
     /** Whether the WebView's background is cleared for islands under it. */
     private var compositing = false
+    /** The page's canvas colour the underlay is filled with, or null for the WebView's own background. */
+    private var underlayArgb: Int? = null
 
     private val hosts = LinkedHashMap<String, NativeIslandHost>()
 
@@ -422,7 +424,10 @@ internal class NativeIslandsContainer(
             compositing = active
             if (active) current.webView.setBackgroundColor(Color.TRANSPARENT) else current.webView.background = original()
         }
-        val canvas = layout.canvasArgb
+        // A new background lays the underlay out and redraws it, so it is set only when the fill changes.
+        val canvas = if (active) layout.canvasArgb else null
+        if (active == (underlay.background != null) && canvas == underlayArgb) return
+        underlayArgb = canvas
         underlay.background = when {
             !active -> null
             canvas != null -> ColorDrawable(canvas)
