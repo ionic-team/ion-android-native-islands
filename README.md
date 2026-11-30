@@ -95,6 +95,11 @@ can make one with `NativeIslandsRegistry.make(componentName, context, activity)`
 It returns null for an unregistered name, and the caller owns the component's
 lifecycle.
 
+The registry lives as long as the process. A factory that holds onto its host, such
+as a plugin instance, should be removed when that host is destroyed:
+`NativeIslandsRegistry.unregister(componentName, factory)` removes the name only while
+it still makes that factory, so a registration made since stays.
+
 ## Launch snapshot
 
 For three seconds after the page's first layout, the runtime saves the islands it

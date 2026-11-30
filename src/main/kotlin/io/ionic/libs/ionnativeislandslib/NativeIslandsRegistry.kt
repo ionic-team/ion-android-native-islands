@@ -50,6 +50,19 @@ object NativeIslandsRegistry {
     }
 
     /**
+     * Removes [componentName] while it still makes [factory], so a registration made since stays.
+     * A factory that holds onto its host, such as a plugin instance, is unregistered when the host goes.
+     */
+    @JvmStatic
+    @Synchronized
+    fun unregister(
+        componentName: String,
+        factory: (Context, Activity) -> NativeIsland,
+    ) {
+        if (entries[componentName]?.factory === factory) entries.remove(componentName)
+    }
+
+    /**
      * Makes a registered component for a native host that places it itself and owns its
      * lifecycle. Null when nothing is registered under the name.
      */
