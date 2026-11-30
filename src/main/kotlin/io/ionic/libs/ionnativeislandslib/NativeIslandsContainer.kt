@@ -266,7 +266,13 @@ internal class NativeIslandsContainer(
         for ((id, host) in hosts) {
             val component = components[id]
             val rect = component?.shownRect
-            if (component == null || rect == null) host.stow() else layOut(component, rect, host)
+            if (component == null || rect == null) {
+                // A gesture on an island leaving the screen ends there, rather than acting on what is hidden.
+                touches.detach(host)
+                host.stow()
+            } else {
+                layOut(component, rect, host)
+            }
         }
         applyOrder()
         webView?.let(::repositionAll)
