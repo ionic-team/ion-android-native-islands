@@ -4,19 +4,24 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 internal object NIGeometryValidation {
+    /** Past this many CSS px a coordinate is refused: views laid out that far turn to NaN. */
+    private const val MAX_GEOMETRY = 1e8
+
+    private fun geometry(value: Any?): Double? = finiteNumber(value)?.takeIf { kotlin.math.abs(it) <= MAX_GEOMETRY }
+
     fun validRect(value: JSONObject): Boolean =
         validBox(value) && value.optDouble("w") > 0.0 && value.optDouble("h") > 0.0
 
     /** A box of any size, empty too: a sticky box sticks, carrying what overflows it, at no height of its own. */
     private fun validBox(value: JSONObject): Boolean {
-        finiteNumber(value.opt("x")) ?: return false
-        finiteNumber(value.opt("y")) ?: return false
-        val width = finiteNumber(value.opt("w")) ?: return false
-        val height = finiteNumber(value.opt("h")) ?: return false
+        geometry(value.opt("x")) ?: return false
+        geometry(value.opt("y")) ?: return false
+        val width = geometry(value.opt("w")) ?: return false
+        val height = geometry(value.opt("h")) ?: return false
         if (value.has("r")) {
             val radii = value.opt("r") as? JSONArray ?: return false
             if (radii.length() != 4) return false
-            if ((0 until 4).any { (finiteNumber(radii.opt(it)) ?: -1.0) < 0.0 }) return false
+            if ((0 until 4).any { (geometry(radii.opt(it)) ?: -1.0) < 0.0 }) return false
         }
         return width >= 0.0 && height >= 0.0
     }

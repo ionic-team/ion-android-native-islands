@@ -103,4 +103,33 @@ class NativeIslandsBridgeValidatorTest {
         )
         assertNull(NativeIslandsBridgeValidator.readGenerations(JSONObject().put("layoutSeq", 3), "layoutSeq", "offsetSeq"))
     }
+
+    @Test
+    fun `numbers too large to compute with are refused`() {
+        assertEquals("invalid_request", commandError("map-1", "acme.map", "update", mapOf("zoom" to 1e300))?.code)
+        val offsets = JSONObject()
+            .put("sequence", 4)
+            .put("offsets", JSONArray().put(JSONObject().put("id", "screen").put("x", 0).put("y", 1e300)))
+            .put("settled", false)
+        assertEquals("invalid_request", NativeIslandsBridgeValidator.validateScrollOffsetsOperation(offsets)?.code)
+    }
+
+    @Test
+    fun `command params nested too deeply to walk are refused`() {
+        fun nested(depth: Int): JSONObject {
+            var params = JSONObject()
+            repeat(depth) { params = JSONObject().put("child", params) }
+            return params
+        }
+        fun command(params: JSONObject) = JSONObject()
+            .put("island", "map-1")
+            .put("islandType", "acme.map")
+            .put("method", "update")
+            .put("params", params)
+        assertNull(NativeIslandsBridgeValidator.validateCommandOperation(command(nested(20))))
+        assertEquals(
+            "command params must be JSON-compatible",
+            NativeIslandsBridgeValidator.validateCommandOperation(command(nested(10_000)))?.message,
+        )
+    }
 }

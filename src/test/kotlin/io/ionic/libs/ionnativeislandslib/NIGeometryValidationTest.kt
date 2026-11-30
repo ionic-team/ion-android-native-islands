@@ -13,6 +13,8 @@ class NIGeometryValidationTest {
         assertFalse(NIGeometryValidation.validRect(rect(width = 0.0)))
         assertFalse(NIGeometryValidation.validRect(rect(height = -1.0)))
         assertFalse(NIGeometryValidation.validRect(rect(radius = -1.0)))
+        assertFalse(NIGeometryValidation.validRect(rect(x = 1e300)))
+        assertFalse(NIGeometryValidation.validRect(rect(width = 1e9)))
     }
 
     private fun rect(

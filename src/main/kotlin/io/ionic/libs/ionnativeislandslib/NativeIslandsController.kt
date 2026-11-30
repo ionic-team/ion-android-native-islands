@@ -132,9 +132,7 @@ class NativeIslandsController(
     fun receiveScrollOffsets(message: String) {
         if (disposed) return
         val receivedAt = System.nanoTime()
-        val envelope = try {
-            JSONObject(message)
-        } catch (_: org.json.JSONException) {
+        val envelope = parseObject(message) ?: run {
             reportScrollRejected("scroll offsets must be a JSON object")
             return
         }
@@ -147,9 +145,7 @@ class NativeIslandsController(
     /** Answers a `{ id, operation, payload }` message from the page's direct channel through `reply`. */
     @MainThread
     fun receiveDirect(message: String, reply: (String) -> Unit) {
-        val outer = try {
-            JSONObject(message)
-        } catch (_: org.json.JSONException) {
+        val outer = parseObject(message) ?: run {
             reply(directError(null, "invalid_request", "operation payload must be a JSON object"))
             return
         }
@@ -254,6 +250,16 @@ class NativeIslandsController(
     private fun reportScrollRejected(reason: String) {
         events("scrollRejected", JSONObject().put("reason", reason))
     }
+
+    /** `message` as a JSON object; null when it is not one, or nests deeper than Android's recursive parser reaches. */
+    private fun parseObject(message: String): JSONObject? =
+        try {
+            JSONObject(message)
+        } catch (_: org.json.JSONException) {
+            null
+        } catch (_: StackOverflowError) {
+            null
+        }
 
     private fun readCommand(envelope: JSONObject, failure: (code: String, message: String) -> Unit): NIIslandCommand? {
         NativeIslandsBridgeValidator.validateCommandOperation(envelope)?.let {

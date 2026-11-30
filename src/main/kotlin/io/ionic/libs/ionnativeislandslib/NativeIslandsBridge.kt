@@ -159,6 +159,8 @@ object NativeIslandsBridgeValidator {
             ) {
                 reject("command params must be an object")
             }
+            // Checked before the params are converted, which walks them recursively.
+            if (!isJsonValue(payload.opt("params"))) reject("command params must be JSON-compatible")
             if (payload.opt("method") == "create" && commandInstance(payload) == null) {
                 reject("command create must carry a positive integer instance")
             }
@@ -206,7 +208,14 @@ object NativeIslandsBridgeValidator {
 
 internal fun validIdentifier(value: String): Boolean = value.isNotEmpty()
 
-internal fun finiteNumber(value: Any?): Double? = (value as? Number)?.toDouble()?.takeIf(Double::isFinite)
+/** Past this magnitude a number is refused: large enough for any real value, small enough to compute with. */
+private const val MAX_MAGNITUDE = 1e15
+
+/** Past this nesting a JSON value is refused, before anything walks it recursively. */
+private const val MAX_DEPTH = 64
+
+internal fun finiteNumber(value: Any?): Double? =
+    (value as? Number)?.toDouble()?.takeIf { it.isFinite() && kotlin.math.abs(it) <= MAX_MAGNITUDE }
 
 /** Why a command cannot reach its island; null when it can. */
 internal fun commandError(
@@ -227,14 +236,14 @@ internal fun commandError(
     }
 }
 
-private fun isJsonValue(value: Any?): Boolean = when (value) {
+private fun isJsonValue(value: Any?, depth: Int = 0): Boolean = depth <= MAX_DEPTH && when (value) {
     null, JSONObject.NULL, is String, is Boolean -> true
-    is Number -> value.toDouble().isFinite()
-    is Map<*, *> -> value.all { (key, child) -> key is String && isJsonValue(child) }
-    is Iterable<*> -> value.all(::isJsonValue)
-    is Array<*> -> value.all(::isJsonValue)
-    is JSONObject -> value.keys().asSequence().all { isJsonValue(value.opt(it)) }
-    is JSONArray -> (0 until value.length()).all { isJsonValue(value.opt(it)) }
+    is Number -> finiteNumber(value) != null
+    is Map<*, *> -> value.all { (key, child) -> key is String && isJsonValue(child, depth + 1) }
+    is Iterable<*> -> value.all { isJsonValue(it, depth + 1) }
+    is Array<*> -> value.all { isJsonValue(it, depth + 1) }
+    is JSONObject -> value.keys().asSequence().all { isJsonValue(value.opt(it), depth + 1) }
+    is JSONArray -> (0 until value.length()).all { isJsonValue(value.opt(it), depth + 1) }
     else -> false
 }
 
