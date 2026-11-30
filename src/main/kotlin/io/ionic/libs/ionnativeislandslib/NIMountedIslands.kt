@@ -154,7 +154,7 @@ internal class NIMountedIslands(
             try {
                 deliver(id, target, command.method, command.params, command.instance)
             } catch (throwable: Throwable) {
-                failIsland(id, target, throwable)
+                failIsland(id, throwable)
                 failure("handler_failed", throwable.message ?: "native command handler failed")
                 return
             }
@@ -287,16 +287,18 @@ internal class NIMountedIslands(
             try {
                 deliver(id, target, command.method, command.params, command.instance)
             } catch (throwable: Throwable) {
-                failIsland(id, target, throwable)
+                failIsland(id, throwable)
                 return false
             }
         }
         return true
     }
 
-    private fun failIsland(id: String, island: NativeIsland, throwable: Throwable) {
+    /** Takes down the island `id` holds, which a create that failed while replacing it has already swapped in. */
+    private fun failIsland(id: String, throwable: Throwable) {
         val entry = entries[id]
-        if (entry != null && entry.island === island) {
+        val island = entry?.island
+        if (entry != null && island != null) {
             entry.island = null
             runCatching {
                 if (island is NativeIslandEventEmitting) island.eventSink = null
@@ -372,7 +374,8 @@ internal class NIMountedIslands(
     /** Fails island `id` for the page's view instance it had, or was to be created for. */
     private fun reportError(id: String, reason: String) {
         val entry = entry(id)
-        val instance = entry.instance ?: entry.pending.firstNotNullOfOrNull { it.instance }
+        // The page heeds a failure only for its current instance: the latest one it asked to create.
+        val instance = entry.instance ?: entry.pending.lastOrNull { it.instance != null }?.instance
         entry.pending.clear()
         entry.instance = null
         if (entry.errored) return

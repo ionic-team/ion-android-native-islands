@@ -15,6 +15,7 @@ class NIMountedIslandsTest {
 
         override fun create(properties: Map<String, Any?>) {
             calls.add("create ${properties["title"]}")
+            check(properties["title"] != "boom") { "boom" }
         }
 
         override fun update(properties: Map<String, Any?>) {
@@ -68,6 +69,7 @@ class NIMountedIslandsTest {
         made.clear()
         NativeIslandsRegistry.register(MAP) { context, _ -> Island(View(context)).also(made::add) }
         NativeIslandsRegistry.register(CAMERA) { context, _ -> Island(View(context)).also(made::add) }
+        NativeIslandsRegistry.register(BROKEN) { _, _ -> throw IllegalStateException("no view") }
     }
 
     private fun component(id: String, type: String = MAP, active: Boolean = true, portal: String? = null) =
@@ -136,9 +138,32 @@ class NIMountedIslandsTest {
         assertEquals(mapOf("title" to "studio"), islands.properties("studio"))
     }
 
+    @Test
+    fun `a replacement that throws on create is taken down`() {
+        islands.accept(layout(component("one")), adoptSnapshot = false)
+        send("one", method = "create", title = "a", instance = 1)
+
+        assertEquals("handler_failed", send("one", method = "create", title = "boom", instance = 2))
+
+        assertEquals(listOf("create boom", "destroy"), made[1].calls)
+        assertEquals(listOf("show one", "show one", "remove one"), stage.calls)
+        assertEquals(listOf("one#2"), errors)
+        assertEquals("handler_failed", send("one", title = "later"))
+    }
+
+    @Test
+    fun `a failed mount names the latest instance the page created`() {
+        send("one", BROKEN, "create", "first", 1)
+        send("one", BROKEN, "create", "second", 2)
+        islands.accept(layout(component("one", BROKEN)), adoptSnapshot = false)
+
+        assertEquals(listOf("one#2"), errors)
+    }
+
     private companion object {
         const val MAP = "test.mounted.map"
         const val CAMERA = "test.mounted.camera"
+        const val BROKEN = "test.mounted.broken"
         val made = ArrayList<Island>()
     }
 }
