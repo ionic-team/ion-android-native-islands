@@ -354,9 +354,16 @@ class NativeIslandsController(
         pageClock.clear()
     }
 
-    /** Reads the launch snapshot off the main thread, and shows it unless the page has laid out first. */
+    /**
+     * Shows the islands of a first frame shown before the WebView, or reads the launch snapshot off the
+     * main thread and shows it unless the page has laid out first.
+     */
     private fun loadLaunchSnapshot() {
         if (launch != LaunchPhase.Waiting) return
+        NativeIslandsFirstFrame.take(webViewRef.get())?.let { (snapshot, made) ->
+            showLaunchSnapshot(snapshot, made)
+            return
+        }
         val context = activityRef.get()?.applicationContext ?: return
         Thread({
             val snapshot = NativeIslandsLaunchCache.load(context) ?: return@Thread
@@ -364,9 +371,12 @@ class NativeIslandsController(
         }, "NativeIslandsLaunchCache").start()
     }
 
-    private fun showLaunchSnapshot(snapshot: NativeIslandsLaunchCache.Snapshot) {
-        if (disposed || container == null || launch != LaunchPhase.Waiting || !islands.isEmpty) return
-        val components = islands.mountSnapshot(snapshot) {
+    private fun showLaunchSnapshot(snapshot: NativeIslandsLaunchCache.Snapshot, made: Map<String, NativeIsland> = emptyMap()) {
+        if (disposed || container == null || launch != LaunchPhase.Waiting || !islands.isEmpty) {
+            made.values.forEach(NativeIsland::onDestroy)
+            return
+        }
+        val components = islands.mountSnapshot(snapshot, made) {
             NativeIslandsLaunchCache.clear(activityRef.get()?.applicationContext)
         }
         if (components.isEmpty()) return

@@ -169,17 +169,27 @@ internal class NIMountedIslands(
 
     /**
      * Mounts the snapshot's islands, unless one has no registered type; the components of those mounted.
-     * `createFailed` runs when an island throws on the saved properties; that island is dropped.
+     * An island in `made` is already created with the saved properties and shows as it is; the others
+     * are made. `createFailed` runs when an island throws on the saved properties; that island is dropped.
      */
-    fun mountSnapshot(snapshot: NativeIslandsLaunchCache.Snapshot, createFailed: () -> Unit): List<IslandComponent> {
-        if (!snapshot.entries.all { NativeIslandsRegistry.entry(it.component.type) != null }) return emptyList()
+    fun mountSnapshot(
+        snapshot: NativeIslandsLaunchCache.Snapshot,
+        made: Map<String, NativeIsland> = emptyMap(),
+        createFailed: () -> Unit,
+    ): List<IslandComponent> {
+        if (!snapshot.entries.all { NativeIslandsRegistry.entry(it.component.type) != null }) {
+            made.values.forEach(NativeIsland::onDestroy)
+            return emptyList()
+        }
         val components = ArrayList<IslandComponent>()
         for (saved in snapshot.entries) {
             val id = saved.component.id
             registerType(id, saved.component.type)
-            val island = constructIsland(id, saved.component.type) ?: continue
+            val existing = made[id]
+            val island = (if (existing != null) showIsland(id, saved.component.type, existing) else constructIsland(id, saved.component.type))
+                ?: continue
             try {
-                island.create(saved.properties)
+                if (existing == null) island.create(saved.properties)
             } catch (_: Exception) {
                 if (island is NativeIslandEventEmitting) island.eventSink = null
                 stage()?.removeIsland(id)
@@ -269,6 +279,18 @@ internal class NIMountedIslands(
             registration.factory(stage.viewContext, activity)
         } catch (error: Exception) {
             reportError(id, "handler_failed: factory for $type threw ${error.javaClass.simpleName.ifEmpty { "Exception" }}")
+            return null
+        }
+        return showIsland(id, type, component)
+    }
+
+    /** Shows `component` as island `id` of `type`, in place of the view it had; null after reporting a failure. */
+    private fun showIsland(id: String, type: String, component: NativeIsland): NativeIsland? {
+        val registration = NativeIslandsRegistry.entry(type)
+        val stage = stage()
+        if (registration == null || stage == null) {
+            component.onDestroy()
+            reportError(id, "unknown_type: $type")
             return null
         }
         entry(id).island = component

@@ -110,6 +110,11 @@ It stores them in the app's private SharedPreferences
 the page's first layout replaces them. Do not pass properties you would not store on
 disk.
 
+A host that shows a view before it creates its WebView can show these islands in it:
+`NativeIslandsFirstFrame.make(activity)` returns them on a window-sized layer that takes
+no touches, or `null`. Keep it in the window until the controller installs its container,
+which takes the islands over instead of making them again.
+
 ## Whole-scene effects
 
 Shell integrations can find the rigid native scene that contains the WebView and

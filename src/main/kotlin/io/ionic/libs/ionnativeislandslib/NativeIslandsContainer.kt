@@ -22,7 +22,7 @@ import kotlin.math.ceil
 import kotlin.math.floor
 import kotlin.math.roundToInt
 
-private const val UNDERLAY_BLEED_PX = 2
+internal const val UNDERLAY_BLEED_PX = 2
 
 /**
  * Keeps each island's native view under or over the WebView where the page lays the island out,

@@ -160,6 +160,42 @@ class NIMountedIslandsTest {
         assertEquals(listOf("one#2"), errors)
     }
 
+    @Test
+    fun `a snapshot island made for the first frame is shown as it is and the page's create updates it`() {
+        val first = Island(View(activity))
+        val snapshot = NativeIslandsLaunchCache.Snapshot(
+            canvasColor = null,
+            order = listOf("one", "two"),
+            entries = listOf(
+                NativeIslandsLaunchCache.Entry(component("one"), mapOf("title" to "saved")),
+                NativeIslandsLaunchCache.Entry(component("two"), mapOf("title" to "saved")),
+            ),
+        )
+
+        val shown = islands.mountSnapshot(snapshot, made = mapOf("one" to first)) {}
+        islands.accept(layout(component("one")), adoptSnapshot = true)
+        send("one", method = "create", title = "live", instance = 1)
+
+        assertEquals(listOf("one", "two"), shown.map { it.id })
+        // Only the island the first frame did not make is made here.
+        assertEquals(1, made.size)
+        assertEquals(listOf("update live"), first.calls)
+        assertEquals(listOf("show one", "show two", "remove two"), stage.calls)
+    }
+
+    @Test
+    fun `first frame islands are destroyed when the snapshot cannot mount`() {
+        val first = Island(View(activity))
+        val snapshot = NativeIslandsLaunchCache.Snapshot(
+            canvasColor = null,
+            order = listOf("one"),
+            entries = listOf(NativeIslandsLaunchCache.Entry(component("one", "unregistered.type"), emptyMap())),
+        )
+
+        assertEquals(emptyList<IslandComponent>(), islands.mountSnapshot(snapshot, made = mapOf("one" to first)) {})
+        assertEquals(listOf("destroy"), first.calls)
+    }
+
     private companion object {
         const val MAP = "test.mounted.map"
         const val CAMERA = "test.mounted.camera"
