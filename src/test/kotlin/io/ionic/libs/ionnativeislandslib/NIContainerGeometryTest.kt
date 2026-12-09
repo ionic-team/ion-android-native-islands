@@ -153,6 +153,17 @@ class NIContainerGeometryTest {
     }
 
     @Test
+    fun `a cutout reaches the island only where it and its clips meet the island's box`() {
+        val square = NICornerRadii.SQUARE
+        val sidebar = NIVisualCutout(-300f, -10f, 20f, 60f, square)
+        assertTrue(sidebar.reaches(100f, 50f))
+        assertFalse(sidebar.copy(right = 0f).reaches(100f, 50f))
+        assertFalse(NIVisualCutout(0f, 50f, 100f, 90f, square).reaches(100f, 50f))
+        assertTrue(sidebar.copy(clips = listOf(NIVisualCutout(0f, 0f, 100f, 50f, square))).reaches(100f, 50f))
+        assertFalse(sidebar.copy(clips = listOf(NIVisualCutout(60f, 0f, 100f, 50f, square))).reaches(100f, 50f))
+    }
+
+    @Test
     fun `offscreen culling intersects scrollports and inflated viewport with prewarm margin`() {
         assertEquals(96f, NIContainerGeometry.prewarmMargin(400f, density = 2f))
         assertEquals(300f, NIContainerGeometry.prewarmMargin(2000f, density = 2f))

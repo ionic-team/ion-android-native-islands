@@ -11,6 +11,7 @@ import android.graphics.Path
 import android.graphics.PorterDuff
 import android.graphics.PorterDuffXfermode
 import android.graphics.Rect
+import android.graphics.RectF
 import android.graphics.Region
 import android.graphics.RenderEffect
 import android.graphics.RenderNode
@@ -22,9 +23,11 @@ import android.view.View
 import android.view.ViewGroup
 import android.view.ViewOutlineProvider
 import android.widget.FrameLayout
+import androidx.annotation.RequiresApi
 import androidx.core.graphics.withClip
 import androidx.core.graphics.withSave
 import androidx.core.view.isGone
+import java.util.WeakHashMap
 import kotlin.math.atan2
 import kotlin.math.ceil
 import kotlin.math.cos
@@ -53,6 +56,21 @@ internal data class NIVisualCutout(
     val cornerRadii: NICornerRadii,
     val clips: List<NIVisualCutout> = emptyList(),
 ) {
+    /** Whether the region, cut to its clips' boxes, meets a `width` x `height` box at the origin. */
+    fun reaches(width: Float, height: Float): Boolean {
+        var l = maxOf(left, 0f)
+        var t = maxOf(top, 0f)
+        var r = minOf(right, width)
+        var b = minOf(bottom, height)
+        for (clip in clips) {
+            l = maxOf(l, clip.left)
+            t = maxOf(t, clip.top)
+            r = minOf(r, clip.right)
+            b = minOf(b, clip.bottom)
+        }
+        return l < r && t < b
+    }
+
     fun containsBox(width: Float, height: Float): Boolean {
         if (left > 0f || top > 0f || right < width || bottom < height) return false
         val r = cornerRadii
@@ -167,6 +185,9 @@ internal class NativeIslandHost(
     /** A tint's gradient, drawn across a unit height and stretched over the tint each frame. */
     private class TintShader(val color: Int, val stops: List<Pair<Float, Double>>, val shader: Shader)
 
+    /** A SurfaceView's own order and outline, given back when it is raised. */
+    private class RaisedSurface(val compositionOrder: Int, val outlineProvider: ViewOutlineProvider?, val clipToOutline: Boolean)
+
     private val body = NIIslandBody(context)
     private val bodyAnimationMatrix = Matrix()
     private val matrixValues = FloatArray(9)
@@ -189,6 +210,18 @@ internal class NativeIslandHost(
     private val visibleRect = Rect()
     /** The visible rect the protected surface was last given; null before it is given one. */
     private var sentVisibleRect: Rect? = null
+    /**
+     * Whether the protected surface is below the window while the page covers it, where the page's
+     * cuts and tints reach it and the system refuses its touches.
+     */
+    private var lowered = false
+    private val raisedSurfaces = WeakHashMap<SurfaceView, RaisedSurface>()
+    /** Whether a lowered surface is cut to the island view's outline, `islandShape`, not its box. */
+    private var shaped = false
+    private val islandOutline = Outline()
+    private val islandShape = Rect()
+    private val bodyRadii = FloatArray(8)
+    private val loweredTintPaint = Paint()
 
     override var isStowed: Boolean = true
         private set
@@ -259,6 +292,7 @@ internal class NativeIslandHost(
             body.layoutParams = layoutParams
         }
         body.setRadii(radii)
+        radii.fitted(width.toFloat(), height.toFloat()).pathRadii().copyInto(bodyRadii)
     }
 
     /**
@@ -339,6 +373,8 @@ internal class NativeIslandHost(
         setTints(tints)
         setBlurs(blurs)
         setScrollports(scrollports)
+        val covered = tints.isNotEmpty() || cutouts.any { it.reaches(width.toFloat(), height.toFloat()) }
+        setLowered(protectedSurface && Build.VERSION.SDK_INT >= Build.VERSION_CODES.BAKLAVA && covered)
         setProtectedClip(viewport)
     }
 
@@ -357,7 +393,7 @@ internal class NativeIslandHost(
     private fun setProtectedClip(viewport: NIVisualCutout) {
         this.viewport = viewport
         if (!protectedSurface) return
-        val visible = NIProtectedClipGeometry.visibleRect(width, height, viewport, scrollports, cutouts)
+        val visible = NIProtectedClipGeometry.visibleRect(width, height, viewport, scrollports, if (lowered) emptyList() else cutouts)
         if (visible == null) visibleRect.setEmpty() else inBody(visible, visibleRect)
         sendVisibleRect(visibleRect)
     }
@@ -381,6 +417,71 @@ internal class NativeIslandHost(
         clipSurfaceViews(view, rect, 0, 0)
     }
 
+    private fun setLowered(value: Boolean) {
+        if (lowered == value) return
+        lowered = value
+        orderSurfaceViews()
+        invalidate()
+    }
+
+    /**
+     * Puts each SurfaceView in the island below the window while lowered, else back as it was. A
+     * lowered surface is a hole in the window where what it leaves transparent shows black, such as
+     * a system button's clickable margin, so it is cut to the island view's outline when it has one.
+     */
+    private fun orderSurfaceViews() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.BAKLAVA) return
+        val view = body.getChildAt(0) ?: return
+        shaped = lowered && readIslandShape(view)
+        orderSurfaceViews(view, 0, 0)
+    }
+
+    /** Reads `view`'s outline into `islandShape` and `islandOutline`, if it is a rounded rect. */
+    private fun readIslandShape(view: View): Boolean {
+        val provider = view.outlineProvider ?: return false
+        islandOutline.setEmpty()
+        provider.getOutline(view, islandOutline)
+        return !islandOutline.isEmpty && islandOutline.getRect(islandShape) && !islandShape.isEmpty
+    }
+
+    @RequiresApi(Build.VERSION_CODES.BAKLAVA)
+    private fun orderSurfaceViews(view: View, left: Int, top: Int) {
+        if (view is SurfaceView) {
+            if (lowered) lower(view, left, top) else raise(view)
+        }
+        if (view !is ViewGroup) return
+        for (index in 0 until view.childCount) {
+            val child = view.getChildAt(index)
+            orderSurfaceViews(child, left + child.left - view.scrollX, top + child.top - view.scrollY)
+        }
+    }
+
+    /** Lowers `view`, which sits at (`left`, `top`) in the island view. */
+    @RequiresApi(Build.VERSION_CODES.BAKLAVA)
+    private fun lower(view: SurfaceView, left: Int, top: Int) {
+        val raised = raisedSurfaces.getOrPut(view) { RaisedSurface(view.compositionOrder, view.outlineProvider, view.clipToOutline) }
+        if (view.compositionOrder != -1) view.compositionOrder = -1
+        if (shaped) {
+            val shape = Rect(islandShape).apply { offset(-left, -top) }
+            val radius = islandOutline.radius
+            view.outlineProvider = object : ViewOutlineProvider() {
+                override fun getOutline(view: View, outline: Outline) = outline.setRoundRect(shape, radius)
+            }
+            view.clipToOutline = true
+        } else {
+            view.outlineProvider = raised.outlineProvider
+            view.clipToOutline = raised.clipToOutline
+        }
+    }
+
+    @RequiresApi(Build.VERSION_CODES.BAKLAVA)
+    private fun raise(view: SurfaceView) {
+        val raised = raisedSurfaces.remove(view) ?: return
+        if (view.compositionOrder != raised.compositionOrder) view.compositionOrder = raised.compositionOrder
+        view.outlineProvider = raised.outlineProvider
+        view.clipToOutline = raised.clipToOutline
+    }
+
     private fun clipSurfaceViews(view: View, rect: Rect, left: Int, top: Int) {
         if (view is SurfaceView) {
             val clip = Rect(rect).apply { offset(-left, -top) }
@@ -395,7 +496,10 @@ internal class NativeIslandHost(
 
     override fun onLayout(changed: Boolean, left: Int, top: Int, right: Int, bottom: Int) {
         super.onLayout(changed, left, top, right, bottom)
-        if (protectedSurface) clipProtectedSurface()
+        if (protectedSurface) {
+            clipProtectedSurface()
+            orderSurfaceViews()
+        }
     }
 
     /**
@@ -527,8 +631,20 @@ internal class NativeIslandHost(
             drawBlurred(canvas)
             return
         }
+        if (lowered) {
+            // A lowered surface is a hole in the window that a layer cannot keep: tint straight over
+            // it, inside the island's shape. Around a shaped surface the page shows, tinted already.
+            drawBlurred(canvas)
+            canvas.withClip(loweredShape()) { drawTints(this, loweredTintPaint) }
+            return
+        }
         val layer = canvas.saveLayer(0f, 0f, width.toFloat(), height.toFloat(), null)
         drawBlurred(canvas)
+        drawTints(canvas, tintPaint)
+        canvas.restoreToCount(layer)
+    }
+
+    private fun drawTints(canvas: Canvas, paint: Paint) {
         for ((index, tint) in tints.withIndex()) {
             regionPath(tint.region, shapePath)
             val gradient = tintShaders[index]?.shader
@@ -537,11 +653,23 @@ internal class NativeIslandHost(
                 tintMatrix.postTranslate(0f, tint.region.top)
                 gradient.setLocalMatrix(tintMatrix)
             }
-            tintPaint.shader = gradient
-            tintPaint.color = if (gradient == null) tint.color else Color.WHITE
-            canvas.drawPath(shapePath, tintPaint)
+            paint.shader = gradient
+            paint.color = if (gradient == null) tint.color else Color.WHITE
+            canvas.drawPath(shapePath, paint)
         }
-        canvas.restoreToCount(layer)
+    }
+
+    /** The lowered surface's shape, as drawn in the host's pixels. */
+    private fun loweredShape(): Path {
+        shapePath.reset()
+        if (shaped) {
+            shapePath.addRoundRect(RectF(islandShape), islandOutline.radius, islandOutline.radius, Path.Direction.CW)
+        } else {
+            shapePath.addRoundRect(0f, 0f, body.layoutParams.width.toFloat(), body.layoutParams.height.toFloat(), bodyRadii, Path.Direction.CW)
+        }
+        tintMatrix.setValues(bodyMatrix.values())
+        shapePath.transform(tintMatrix)
+        return shapePath
     }
 
     /**

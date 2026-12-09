@@ -31,6 +31,9 @@ object NativeIslandsCapabilities {
     /** Draws an island in perspective (`transform.perspective`), from API 29. */
     const val PROJECTION_3D = "projection3d"
 
+    /** Lowers a protected surface below the window while the page covers it, from API 36. */
+    const val PROTECTED_SURFACE_COVER = "protectedSurfaceCover"
+
     @JvmStatic
     fun sessionCapabilities(): JSONObject =
         JSONObject()
@@ -43,6 +46,7 @@ object NativeIslandsCapabilities {
             .put(NESTED_STICKY, true)
             .apply { if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) put(PROJECTION_3D, true) }
             .apply { if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) put(BACKDROP_BLUR, true) }
+            .apply { if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.BAKLAVA) put(PROTECTED_SURFACE_COVER, true) }
 
     @JvmStatic
     fun layoutAcknowledgement(appliedAt: Double? = null): JSONObject =

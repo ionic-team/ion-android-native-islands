@@ -87,8 +87,10 @@ to stop work while backgrounded, offscreen, or disposed.
 A component with a protected system surface can be registered with
 `register(componentName, accessibility, requiresUnobscuredSurface = true, factory)`.
 The runtime clips its view, and every SurfaceView in it, to the part that is visible,
-and fails it with `unsupported_surface` when it is below the WebView or where page
-content takes its touches.
+and fails it with `unsupported_surface` when it is below the WebView. From API 36, while
+the page covers it, the runtime lowers its SurfaceViews below the window, where the page
+cuts and tints it and the system refuses its touches, cut to the view's outline when it
+has one.
 
 A native host that places components itself, such as a list that recycles cells,
 can make one with `NativeIslandsRegistry.make(componentName, context, activity)`.
@@ -130,7 +132,8 @@ Do not move the WebView or individual island hosts separately.
 ## Capabilities
 
 `reset` reports `heldOffsets`, `tintAlphaGradient` (vertical alpha gradients on tint
-regions; protected surfaces are not tinted), and `motionScale`.
+regions), `protectedSurfaceCover` (from API 36, covered protected surfaces are lowered),
+and `motionScale`.
 
 ## Errors
 

@@ -112,16 +112,12 @@ internal class NIMountedIslands(
                 return@mapNotNull null
             }
             if (!component.active) return@mapNotNull component
-            val surfaceCutouts = layout.cutouts[component.id].orEmpty()
             val unprotected = NativeIslandsRegistry.entry(component.type)?.requiresUnobscuredSurface == true &&
-                (
-                    component.plane != NIHostPlane.OVERLAY ||
-                        layout.exclusions[component.id].orEmpty().any { it !in surfaceCutouts }
-                    )
+                component.plane != NIHostPlane.OVERLAY
             if (unprotected) {
                 reportError(
                     component.id,
-                    "unsupported_surface: protected native surface is below the WebView or shown where it cannot take touches",
+                    "unsupported_surface: protected native surface is below the WebView",
                 )
             }
             if (unprotected || !ensureIsland(component.id, component.type)) {
