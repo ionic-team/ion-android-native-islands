@@ -59,6 +59,9 @@ internal class NativeIslandsContainer(
     private class Viewport(val width: Int, val height: Int, val scrollX: Float, val scrollY: Float, val webScale: Float)
 
     private var attachment: Attachment? = null
+
+    /** Called as a finger first lands over the WebView. */
+    var onPageTouch: (() -> Unit)? = null
     private val webView: WebView? get() = attachment?.webView
     private var placedFor: Viewport? = null
     private val documentScroll = NIDocumentScroll()
@@ -501,6 +504,7 @@ internal class NativeIslandsContainer(
     // A gesture over the WebView goes to the island it lands on or to the page; with no island, past this plane.
     override fun dispatchTouchEvent(event: MotionEvent): Boolean {
         val view = webView ?: return false
+        if (event.actionMasked == MotionEvent.ACTION_DOWN) onPageTouch?.invoke()
         if (event.actionMasked == MotionEvent.ACTION_DOWN &&
             (hosts.isEmpty() || event.x < 0f || event.y < 0f || event.x >= view.width || event.y >= view.height)
         ) {

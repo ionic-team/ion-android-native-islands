@@ -7,16 +7,23 @@ import org.json.JSONObject
 
 /** The islands of the screen an app opens on, kept to show before its page has laid out. */
 internal object NativeIslandsLaunchCache {
-    private const val PREFS_NAME = "io.ionic.nativeislands.launch_cache_v1"
+    // v1 could hold a screen the person moved to, laid out long after launch.
+    private const val PREFS_NAME = "io.ionic.nativeislands.launch_cache_v2"
+    private const val OLD_PREFS_NAME = "io.ionic.nativeislands.launch_cache_v1"
     private const val STORAGE_KEY = "snapshot"
 
     /**
-     * Only layouts from the first moments after launch write the cache: a page the person moved
-     * to later would show at the next launch even when the app opens somewhere else.
+     * Only layouts from the first moments after launch write the cache, and only before the person
+     * touches the page: a page they moved to would show at the next launch even when the app opens
+     * somewhere else. The page's first layout must come within [FIRST_LAYOUT_NANOS] of launch, since
+     * a page that loads the islands with a later screen sends none before it, and the cache takes
+     * layouts for [LAUNCH_WINDOW_NANOS] from that first one, while the screen settles.
      */
+    private const val FIRST_LAYOUT_NANOS = 10_000_000_000L
     private const val LAUNCH_WINDOW_NANOS = 3_000_000_000L
 
-    fun inLaunchWindow(liveSinceNanos: Long, nowNanos: Long): Boolean = nowNanos - liveSinceNanos <= LAUNCH_WINDOW_NANOS
+    fun inLaunchWindow(startedNanos: Long, liveSinceNanos: Long, nowNanos: Long): Boolean =
+        liveSinceNanos - startedNanos <= FIRST_LAYOUT_NANOS && nowNanos - liveSinceNanos <= LAUNCH_WINDOW_NANOS
 
     data class Entry(
         val component: IslandComponent,
@@ -30,8 +37,10 @@ internal object NativeIslandsLaunchCache {
     )
 
     /** The snapshot the app last saved; null when there is none to show. */
-    fun load(context: Context?): Snapshot? =
-        deserialize(context?.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)?.getString(STORAGE_KEY, null))
+    fun load(context: Context?): Snapshot? {
+        context?.deleteSharedPreferences(OLD_PREFS_NAME)
+        return deserialize(context?.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)?.getString(STORAGE_KEY, null))
+    }
 
     fun clear(context: Context?) {
         context?.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)?.edit { remove(STORAGE_KEY) }

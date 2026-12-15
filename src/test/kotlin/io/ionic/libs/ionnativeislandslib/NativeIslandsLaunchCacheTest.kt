@@ -1,6 +1,8 @@
 package io.ionic.libs.ionnativeislandslib
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class NativeIslandsLaunchCacheTest {
@@ -27,5 +29,14 @@ class NativeIslandsLaunchCacheTest {
         )
         val restored = requireNotNull(NativeIslandsLaunchCache.deserialize(NativeIslandsLaunchCache.serialize(snapshot)))
         assertEquals(snapshot, restored)
+    }
+
+    @Test
+    fun `only a first layout soon after launch is cached, and only while the screen settles`() {
+        val second = 1_000_000_000L
+        assertTrue(NativeIslandsLaunchCache.inLaunchWindow(0L, 2 * second, 4 * second))
+        assertFalse(NativeIslandsLaunchCache.inLaunchWindow(0L, 2 * second, 6 * second))
+        // A page that loads the islands with a later screen sends its first layout only once there.
+        assertFalse(NativeIslandsLaunchCache.inLaunchWindow(0L, 90 * second, 90 * second))
     }
 }

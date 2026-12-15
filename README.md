@@ -104,13 +104,15 @@ it still makes that factory, so a registration made since stays.
 
 ## Launch snapshot
 
-For three seconds after the page's first layout, the runtime saves the islands it
-shows at a fixed place (not transformed, sticky, clipped, or in an inner scroller):
-their type, position, shape, and last properties.
-It stores them in the app's private SharedPreferences
-(`io.ionic.nativeislands.launch_cache_v1`) and shows them at the next launch until
-the page's first layout replaces them. Do not pass properties you would not store on
-disk.
+The runtime saves the islands of the screen the app opens on, as they show at a fixed
+place (not transformed, sticky, clipped, or in an inner scroller): their type, position,
+shape, and last properties. It saves for three seconds after the page's first layout, if
+that layout comes within ten seconds of launch, and stops at the person's first touch, so
+a screen they moved to is never saved. It stores them in the app's private
+SharedPreferences (`io.ionic.nativeislands.launch_cache_v2`) and shows them at the next
+launch until the page's first layout replaces them. If the person touches the page before
+it lays out any island, the saved islands come down and are cleared. Do not pass
+properties you would not store on disk.
 
 A host that shows a view before it creates its WebView can show these islands in it:
 `NativeIslandsFirstFrame.make(activity)` returns them on a window-sized layer that takes
