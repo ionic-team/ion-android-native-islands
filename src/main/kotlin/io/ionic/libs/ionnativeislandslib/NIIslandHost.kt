@@ -17,6 +17,7 @@ import android.graphics.RenderEffect
 import android.graphics.RenderNode
 import android.graphics.Shader
 import android.os.Build
+import android.view.Gravity
 import android.view.MotionEvent
 import android.view.SurfaceView
 import android.view.View
@@ -172,6 +173,12 @@ internal interface NIPlacementHost {
 }
 
 /**
+ * Layout params at the parent's top-left in either layout direction: islands are placed at the page's
+ * physical offsets, while the island's own view keeps the app's direction.
+ */
+internal fun topLeft(width: Int, height: Int) = FrameLayout.LayoutParams(width, height, Gravity.TOP or Gravity.LEFT)
+
+/**
  * Holds one island where the container places it: an axis-aligned frame on the island's screen
  * box, which cuts, tints and clips it there, around a body that draws the island's own box turned,
  * skewed or scaled as the page draws it, rounded in its own space.
@@ -254,7 +261,7 @@ internal class NativeIslandHost(
             importantForContentCapture = IMPORTANT_FOR_CONTENT_CAPTURE_NO_EXCLUDE_DESCENDANTS
         }
         body.addView(view, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
-        addView(body, LayoutParams(1, 1))
+        addView(body, topLeft(1, 1))
         sendVisibleRect(Rect())
     }
 

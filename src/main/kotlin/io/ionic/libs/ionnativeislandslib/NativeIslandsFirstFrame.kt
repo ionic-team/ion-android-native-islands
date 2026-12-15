@@ -42,7 +42,7 @@ object NativeIslandsFirstFrame {
             }
             layer.islands[component.id] = island
             val host = NativeIslandHost(activity, island.view, registration.accessibility, protectedSurface = false)
-            layer.addView(host, FrameLayout.LayoutParams(1, 1))
+            layer.addView(host, topLeft(1, 1))
             NIHostPlacement.layOut(host, component, rect, density)
             host.islandAlpha = component.opacity
             // Where the container puts an unturned island on an unscrolled page, to the pixel.

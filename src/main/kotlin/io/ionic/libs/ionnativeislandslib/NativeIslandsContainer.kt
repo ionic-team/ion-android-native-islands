@@ -200,7 +200,7 @@ internal class NativeIslandsContainer(
         }
         val added = NativeIslandHost(context, view, accessibility, protectedSurface)
         hosts[id] = added
-        addView(added, 0, LayoutParams(1, 1))
+        addView(added, 0, topLeft(1, 1))
     }
 
     override fun removeIsland(id: String) {
@@ -291,7 +291,7 @@ internal class NativeIslandsContainer(
             for (host in front) {
                 if (host.parent === view) continue
                 (host.parent as? ViewGroup)?.removeView(host)
-                view.addView(host, LayoutParams(host.layoutParams))
+                view.addView(host, topLeft(host.layoutParams.width, host.layoutParams.height))
             }
             val start = view.childCount - front.size
             if (start >= 0 && front.indices.all { view.getChildAt(start + it) === front[it] }) continue
