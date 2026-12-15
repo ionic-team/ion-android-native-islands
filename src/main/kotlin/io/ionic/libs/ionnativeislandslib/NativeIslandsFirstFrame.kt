@@ -8,7 +8,6 @@ import android.view.ViewGroup
 import android.widget.FrameLayout
 import androidx.core.graphics.toColorInt
 import kotlin.math.ceil
-import kotlin.math.floor
 import kotlin.math.roundToInt
 
 /**
@@ -29,6 +28,7 @@ object NativeIslandsFirstFrame {
         val layer = Layer(activity, snapshot)
         val density = activity.resources.displayMetrics.density
         val entries = snapshot.entries.associateBy { it.component.id }
+        val (originX, originY) = snapshot.webViewOrigin
         // In the page's paint order, the underlay islands below the overlay ones.
         for (saved in snapshot.order.mapNotNull(entries::get).sortedBy { it.component.plane }) {
             val component = saved.component
@@ -43,17 +43,16 @@ object NativeIslandsFirstFrame {
             }
             layer.islands[component.id] = island
             val host = NativeIslandHost(activity, island.view, registration.accessibility, protectedSurface = false)
-            layer.addView(host, FrameLayout.LayoutParams(1, 1))
+            layer.addView(host, topLeft(1, 1))
             NIHostPlacement.layOut(host, component, rect, density)
             host.islandAlpha = component.opacity
-            // Where the container puts an unturned island on an unscrolled page, to the pixel.
-            val underlay = component.plane == NIHostPlane.UNDERLAY
-            val bleed = if (underlay) UNDERLAY_BLEED_PX else 0
+            // Where the container puts an unturned island on an unscrolled page, to the pixel, from where
+            // the WebView sat in the window when the snapshot was saved.
             host.place(
-                if (underlay) floor(rect.x * density) else (rect.x * density).roundToInt().toFloat(),
-                if (underlay) floor(rect.y * density) else (rect.y * density).roundToInt().toFloat(),
-                ceil(rect.width * density).toInt() + bleed,
-                ceil(rect.height * density).toInt() + bleed,
+                ((rect.x + originX) * density).roundToInt().toFloat(),
+                ((rect.y + originY) * density).roundToInt().toFloat(),
+                ceil(rect.width * density).toInt(),
+                ceil(rect.height * density).toInt(),
                 NIPlaneMap.IDENTITY,
             )
         }

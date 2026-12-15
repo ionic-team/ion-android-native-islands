@@ -44,6 +44,12 @@ class NativeIslandsController(
     }
 
     private var launch: LaunchPhase = LaunchPhase.Waiting
+
+    /** When this controller started, with its app. */
+    private val startedAt = System.nanoTime()
+
+    /** The person has touched the page, so what it shows from then on may be a screen they moved to. */
+    private var touched = false
     private var launchSaveQueued = false
     private val pageClock = NIPageClock()
     private val frameClock = NIFrameClock()
@@ -80,6 +86,7 @@ class NativeIslandsController(
         val webView = webViewRef.get() ?: return
         val installed = NativeIslandsContainer.install(webView, pageClock, frameClock, scrollFollow, islands::setViewportVisible) ?: return
         container = installed
+        installed.onPageTouch = ::pageTouched
         installed.setResumed(hostResumed)
         loadLaunchSnapshot()
     }
@@ -372,7 +379,7 @@ class NativeIslandsController(
     }
 
     private fun showLaunchSnapshot(snapshot: NativeIslandsLaunchCache.Snapshot, made: Map<String, NativeIsland> = emptyMap()) {
-        if (disposed || container == null || launch != LaunchPhase.Waiting || !islands.isEmpty) {
+        if (disposed || container == null || launch != LaunchPhase.Waiting || touched || !islands.isEmpty) {
             made.values.forEach(NativeIsland::onDestroy)
             return
         }
@@ -381,9 +388,32 @@ class NativeIslandsController(
         }
         if (components.isEmpty()) return
         val validIds = components.mapTo(HashSet()) { it.id }
-        shown = NILayout(components, snapshot.order.filter(validIds::contains), canvasColor = snapshot.canvasColor)
+        shown = NILayout(
+            components,
+            snapshot.order.filter(validIds::contains),
+            canvasColor = snapshot.canvasColor,
+            webViewOrigin = snapshot.webViewOrigin,
+        )
         container?.applyLedger(shown)
         launch = LaunchPhase.ShowingSnapshot
+    }
+
+    /**
+     * The person touched the page: a launch snapshot still up, with no layout from the page, belongs to
+     * another screen, since the page is in use and shows no islands. It comes down and is cleared.
+     */
+    private fun pageTouched() {
+        if (touched) return
+        touched = true
+        if (launch != LaunchPhase.ShowingSnapshot) return
+        // Not while the touch is being dispatched to the islands it removes.
+        mainHandler.post {
+            if (disposed || launch != LaunchPhase.ShowingSnapshot) return@post
+            islands.destroyAll()
+            shown = NILayout.EMPTY
+            launch = LaunchPhase.Waiting
+            NativeIslandsLaunchCache.clear(activityRef.get()?.applicationContext)
+        }
     }
 
     /** Saves the launch snapshot once this main-loop turn ends, while the page is in its launch window. */
@@ -393,13 +423,22 @@ class NativeIslandsController(
         mainHandler.post {
             launchSaveQueued = false
             if (disposed || !inLaunchWindow()) return@post
-            NativeIslandsLaunchCache.save(activityRef.get()?.applicationContext, shown, islands::properties)
+            val webView = webViewRef.get() ?: return@post
+            val origin = IntArray(2)
+            webView.getLocationInWindow(origin)
+            val density = webView.resources.displayMetrics.density
+            NativeIslandsLaunchCache.save(
+                webView.context.applicationContext,
+                shown,
+                origin[0] / density to origin[1] / density,
+                islands::properties,
+            )
         }
     }
 
     private fun inLaunchWindow(): Boolean {
         val live = launch as? LaunchPhase.Live ?: return false
-        return NativeIslandsLaunchCache.inLaunchWindow(live.sinceNanos, System.nanoTime())
+        return !touched && NativeIslandsLaunchCache.inLaunchWindow(startedAt, live.sinceNanos, System.nanoTime())
     }
 
     internal companion object {

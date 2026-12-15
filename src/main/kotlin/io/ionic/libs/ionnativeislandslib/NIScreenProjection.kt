@@ -36,6 +36,8 @@ internal class NIScreenProjection(
     pageTime: Double?,
     /** Where the touch dragging what follows one is, viewport CSS px. */
     touch: Pair<Float, Float>? = null,
+    /** How far up and left of where the page puts them everything is drawn, screen px. */
+    private val shift: Pair<Float, Float> = 0f to 0f,
 ) {
     private val time = pageTime?.let {
         NIMotionTime(it, touch?.let { (x, y) -> x.toDouble() to y.toDouble() }, ::scrollOffset)
@@ -62,8 +64,8 @@ internal class NIScreenProjection(
         return NIContainerGeometry.screenRect(
             scrollers.translate(moved, scrollPath, ::stuck),
             scale,
-            if (inDocument) rootScrollX else 0f,
-            if (inDocument) documentY else 0f,
+            (if (inDocument) rootScrollX else 0f) + shift.first,
+            (if (inDocument) documentY else 0f) + shift.second,
         )
     }
 

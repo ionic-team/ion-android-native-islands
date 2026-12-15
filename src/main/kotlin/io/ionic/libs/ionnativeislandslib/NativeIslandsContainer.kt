@@ -19,10 +19,7 @@ import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import kotlin.math.abs
 import kotlin.math.ceil
-import kotlin.math.floor
 import kotlin.math.roundToInt
-
-internal const val UNDERLAY_BLEED_PX = 2
 
 /**
  * Keeps each island's native view under or over the WebView where the page lays the island out,
@@ -59,9 +56,19 @@ internal class NativeIslandsContainer(
     private val underlay = Underlay()
 
     /** The page scroll and zoom the islands were last placed for. */
-    private class Viewport(val width: Int, val height: Int, val scrollX: Float, val scrollY: Float, val webScale: Float)
+    private class Viewport(
+        val width: Int,
+        val height: Int,
+        val scrollX: Float,
+        val scrollY: Float,
+        val webScale: Float,
+        val shift: Pair<Float, Float>,
+    )
 
     private var attachment: Attachment? = null
+
+    /** Called as a finger first lands over the WebView. */
+    var onPageTouch: (() -> Unit)? = null
     private val webView: WebView? get() = attachment?.webView
     private var placedFor: Viewport? = null
     private val documentScroll = NIDocumentScroll()
@@ -203,7 +210,7 @@ internal class NativeIslandsContainer(
         }
         val added = NativeIslandHost(context, view, accessibility, protectedSurface)
         hosts[id] = added
-        addView(added, 0, LayoutParams(1, 1))
+        addView(added, 0, topLeft(1, 1))
     }
 
     override fun removeIsland(id: String) {
@@ -277,7 +284,9 @@ internal class NativeIslandsContainer(
         applyOrder()
         webView?.let(::repositionAll)
         followMotions()
-        composite(next.components.any { it.active && it.plane == NIHostPlane.UNDERLAY })
+        // From the first island on, so a hole the page opens a frame early or closes a frame late never
+        // shows the WebView's own background, which Chromium drops a frame or two after it is cleared.
+        composite(compositing || next.components.any { it.active })
     }
 
     /** Lays `component`'s island out at its own size and shape for `rect`; [place] puts it on screen. */
@@ -292,7 +301,7 @@ internal class NativeIslandsContainer(
             for (host in front) {
                 if (host.parent === view) continue
                 (host.parent as? ViewGroup)?.removeView(host)
-                view.addView(host, LayoutParams(host.layoutParams))
+                view.addView(host, topLeft(host.layoutParams.width, host.layoutParams.height))
             }
             val start = view.childCount - front.size
             if (start >= 0 && front.indices.all { view.getChildAt(start + it) === front[it] }) continue
@@ -459,7 +468,8 @@ internal class NativeIslandsContainer(
         return view.width != placed.width ||
             view.height != placed.height ||
             documentScrollOf(view) != Pair(placed.scrollX, placed.scrollY) ||
-            abs(currentWebScale(view) - placed.webScale) > 0.0001f
+            abs(currentWebScale(view) - placed.webScale) > 0.0001f ||
+            snapshotShift(view) != placed.shift
     }
 
     /** The page as `view` shows it now, with motions at `frameTimeNanos`. */
@@ -475,12 +485,21 @@ internal class NativeIslandsContainer(
             motions = layout.motions,
             pageTime = pageTime(frameTimeNanos),
             touch = touch,
+            shift = snapshotShift(view),
         )
+    }
+
+    /** How far a launch snapshot's islands move to stay where they were in the window; none for a page's layout. */
+    private fun snapshotShift(view: WebView): Pair<Float, Float> {
+        val (savedX, savedY) = layout.webViewOrigin ?: return 0f to 0f
+        val origin = IntArray(2)
+        view.getLocationInWindow(origin)
+        return origin[0] - savedX * density to origin[1] - savedY * density
     }
 
     private fun repositionAll(view: WebView, frameTimeNanos: Long = clock.now()) {
         val (scrollX, scrollY) = documentScrollOf(view)
-        placedFor = Viewport(view.width, view.height, scrollX, scrollY, currentWebScale(view))
+        placedFor = Viewport(view.width, view.height, scrollX, scrollY, currentWebScale(view), snapshotShift(view))
         repositionHosts(hosts.keys, projection(view, frameTimeNanos))
     }
 
@@ -502,6 +521,7 @@ internal class NativeIslandsContainer(
     // A gesture over the WebView goes to the island it lands on or to the page; with no island, past this plane.
     override fun dispatchTouchEvent(event: MotionEvent): Boolean {
         val view = webView ?: return false
+        if (event.actionMasked == MotionEvent.ACTION_DOWN) onPageTouch?.invoke()
         if (event.actionMasked == MotionEvent.ACTION_DOWN &&
             (hosts.isEmpty() || event.x < 0f || event.y < 0f || event.x >= view.width || event.y >= view.height)
         ) {
@@ -610,13 +630,11 @@ internal object NIHostPlacement {
     fun layOut(host: NIPlacementHost, component: IslandComponent, rect: IslandRect, density: Float) {
         host.hostTransitionName = component.transitionTag
         val transform = component.transform
-        // An underlay drawn square reaches past its box, under the page's edge.
-        val bleed = if (transform == null && component.plane == NIHostPlane.UNDERLAY) UNDERLAY_BLEED_PX else 0
         val width = transform?.width ?: rect.width
         val height = transform?.height ?: rect.height
         host.layOutBody(
-            (width * density).roundToInt() + bleed,
-            (height * density).roundToInt() + bleed,
+            (width * density).roundToInt(),
+            (height * density).roundToInt(),
             rect.cornerRadii.fitted(width, height) * density,
         )
     }
@@ -659,11 +677,9 @@ internal object NIHostPlacement {
             return
         }
         host.islandAlpha = component.opacity * projection.opacity(component.motionPath).toFloat()
-        val underlay = component.plane == NIHostPlane.UNDERLAY
-        val bleed = if (underlay) UNDERLAY_BLEED_PX else 0
-        val placed = snapped(drawn.box, underlay)
-        val width = ceil(placed.right - placed.left).toInt() + bleed
-        val height = ceil(placed.bottom - placed.top).toInt() + bleed
+        val placed = snapped(drawn.box)
+        val width = ceil(placed.right - placed.left).toInt()
+        val height = ceil(placed.bottom - placed.top).toInt()
         host.place(placed.left, placed.top, width, height, drawn.matrix * NIPlaneMap.scale(1f / density, 1f / density))
         clip(id, host, component, placed, projection, scrollports, layout)
     }
@@ -704,10 +720,10 @@ internal object NIHostPlacement {
         )
     }
 
-    /** `screenRect` moved onto whole pixels: an underlay down and left, under its bleed. */
-    private fun snapped(screenRect: NIViewRect, underlay: Boolean): NIViewRect {
-        val left = if (underlay) floor(screenRect.left) else Math.round(screenRect.left).toFloat()
-        val top = if (underlay) floor(screenRect.top) else Math.round(screenRect.top).toFloat()
+    /** `screenRect` moved onto the nearest whole pixels. */
+    private fun snapped(screenRect: NIViewRect): NIViewRect {
+        val left = Math.round(screenRect.left).toFloat()
+        val top = Math.round(screenRect.top).toFloat()
         return screenRect.copy(
             left = left,
             top = top,
