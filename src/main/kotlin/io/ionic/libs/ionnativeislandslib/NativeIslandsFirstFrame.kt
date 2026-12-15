@@ -8,7 +8,6 @@ import android.view.ViewGroup
 import android.widget.FrameLayout
 import androidx.core.graphics.toColorInt
 import kotlin.math.ceil
-import kotlin.math.floor
 import kotlin.math.roundToInt
 
 /**
@@ -47,13 +46,11 @@ object NativeIslandsFirstFrame {
             NIHostPlacement.layOut(host, component, rect, density)
             host.islandAlpha = component.opacity
             // Where the container puts an unturned island on an unscrolled page, to the pixel.
-            val underlay = component.plane == NIHostPlane.UNDERLAY
-            val bleed = if (underlay) UNDERLAY_BLEED_PX else 0
             host.place(
-                if (underlay) floor(rect.x * density) else (rect.x * density).roundToInt().toFloat(),
-                if (underlay) floor(rect.y * density) else (rect.y * density).roundToInt().toFloat(),
-                ceil(rect.width * density).toInt() + bleed,
-                ceil(rect.height * density).toInt() + bleed,
+                (rect.x * density).roundToInt().toFloat(),
+                (rect.y * density).roundToInt().toFloat(),
+                ceil(rect.width * density).toInt(),
+                ceil(rect.height * density).toInt(),
                 NIPlaneMap.IDENTITY,
             )
         }

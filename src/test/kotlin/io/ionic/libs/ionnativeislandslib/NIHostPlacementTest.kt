@@ -243,7 +243,7 @@ class NIHostPlacementTest {
     }
 
     @Test
-    fun `snapped overlay bounds stay under half dp at fractional 2_625x while underlay adds 2px bleed`() {
+    fun `snapped bounds stay under half dp at fractional 2_625x on either plane`() {
         val density = 2.625f
         val samples = listOf(
             // Whole size at an origin near a half pixel.
@@ -302,9 +302,10 @@ class NIHostPlacementTest {
             visibleIds = HashSet(),
             onIslandVisibility = null,
         )
-        // 176 * 2.625 = 462px plus the 2px bleed.
-        assertEquals(464, underlayHost.placedWidth)
-        assertEquals(464, underlayHost.placedHeight)
-        assertEquals(0.7619f, underlayHost.placedWidth / density - underlayRect.width, 0.0002f)
+        // 176 * 2.625 = 462px, placed as the overlay would be.
+        assertEquals(462, underlayHost.placedWidth)
+        assertEquals(462, underlayHost.placedHeight)
+        assertEquals(309f, underlayHost.placedLeft)
+        assertEquals(405f, underlayHost.placedTop)
     }
 }

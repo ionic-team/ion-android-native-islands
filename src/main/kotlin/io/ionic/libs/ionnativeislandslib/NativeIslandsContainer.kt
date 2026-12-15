@@ -19,10 +19,7 @@ import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import kotlin.math.abs
 import kotlin.math.ceil
-import kotlin.math.floor
 import kotlin.math.roundToInt
-
-internal const val UNDERLAY_BLEED_PX = 2
 
 /**
  * Keeps each island's native view under or over the WebView where the page lays the island out,
@@ -277,7 +274,9 @@ internal class NativeIslandsContainer(
         applyOrder()
         webView?.let(::repositionAll)
         followMotions()
-        composite(next.components.any { it.active && it.plane == NIHostPlane.UNDERLAY })
+        // From the first island on, so a hole the page opens a frame early or closes a frame late never
+        // shows the WebView's own background, which Chromium drops a frame or two after it is cleared.
+        composite(compositing || next.components.any { it.active })
     }
 
     /** Lays `component`'s island out at its own size and shape for `rect`; [place] puts it on screen. */
@@ -610,13 +609,11 @@ internal object NIHostPlacement {
     fun layOut(host: NIPlacementHost, component: IslandComponent, rect: IslandRect, density: Float) {
         host.hostTransitionName = component.transitionTag
         val transform = component.transform
-        // An underlay drawn square reaches past its box, under the page's edge.
-        val bleed = if (transform == null && component.plane == NIHostPlane.UNDERLAY) UNDERLAY_BLEED_PX else 0
         val width = transform?.width ?: rect.width
         val height = transform?.height ?: rect.height
         host.layOutBody(
-            (width * density).roundToInt() + bleed,
-            (height * density).roundToInt() + bleed,
+            (width * density).roundToInt(),
+            (height * density).roundToInt(),
             rect.cornerRadii.fitted(width, height) * density,
         )
     }
@@ -659,11 +656,9 @@ internal object NIHostPlacement {
             return
         }
         host.islandAlpha = component.opacity * projection.opacity(component.motionPath).toFloat()
-        val underlay = component.plane == NIHostPlane.UNDERLAY
-        val bleed = if (underlay) UNDERLAY_BLEED_PX else 0
-        val placed = snapped(drawn.box, underlay)
-        val width = ceil(placed.right - placed.left).toInt() + bleed
-        val height = ceil(placed.bottom - placed.top).toInt() + bleed
+        val placed = snapped(drawn.box)
+        val width = ceil(placed.right - placed.left).toInt()
+        val height = ceil(placed.bottom - placed.top).toInt()
         host.place(placed.left, placed.top, width, height, drawn.matrix * NIPlaneMap.scale(1f / density, 1f / density))
         clip(id, host, component, placed, projection, scrollports, layout)
     }
@@ -704,10 +699,10 @@ internal object NIHostPlacement {
         )
     }
 
-    /** `screenRect` moved onto whole pixels: an underlay down and left, under its bleed. */
-    private fun snapped(screenRect: NIViewRect, underlay: Boolean): NIViewRect {
-        val left = if (underlay) floor(screenRect.left) else Math.round(screenRect.left).toFloat()
-        val top = if (underlay) floor(screenRect.top) else Math.round(screenRect.top).toFloat()
+    /** `screenRect` moved onto the nearest whole pixels. */
+    private fun snapped(screenRect: NIViewRect): NIViewRect {
+        val left = Math.round(screenRect.left).toFloat()
+        val top = Math.round(screenRect.top).toFloat()
         return screenRect.copy(
             left = left,
             top = top,
