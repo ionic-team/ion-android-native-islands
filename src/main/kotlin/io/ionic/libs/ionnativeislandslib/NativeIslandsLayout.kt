@@ -100,6 +100,11 @@ internal data class NILayout(
     val sentAt: Double? = null,
     /** How far the document scrolls; null when the page does not say. */
     val documentScrollRange: NIDocumentScrollRange? = null,
+    /**
+     * For a launch snapshot: where the WebView sat in its window when the islands were saved, CSS px.
+     * They show where they were in the window, wherever the WebView sits now.
+     */
+    val webViewOrigin: Pair<Float, Float>? = null,
 ) {
     val canvasArgb: Int?
         get() = canvasColor?.let {

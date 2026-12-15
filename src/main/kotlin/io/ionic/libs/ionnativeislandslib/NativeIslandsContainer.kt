@@ -56,7 +56,14 @@ internal class NativeIslandsContainer(
     private val underlay = Underlay()
 
     /** The page scroll and zoom the islands were last placed for. */
-    private class Viewport(val width: Int, val height: Int, val scrollX: Float, val scrollY: Float, val webScale: Float)
+    private class Viewport(
+        val width: Int,
+        val height: Int,
+        val scrollX: Float,
+        val scrollY: Float,
+        val webScale: Float,
+        val shift: Pair<Float, Float>,
+    )
 
     private var attachment: Attachment? = null
 
@@ -461,7 +468,8 @@ internal class NativeIslandsContainer(
         return view.width != placed.width ||
             view.height != placed.height ||
             documentScrollOf(view) != Pair(placed.scrollX, placed.scrollY) ||
-            abs(currentWebScale(view) - placed.webScale) > 0.0001f
+            abs(currentWebScale(view) - placed.webScale) > 0.0001f ||
+            snapshotShift(view) != placed.shift
     }
 
     /** The page as `view` shows it now, with motions at `frameTimeNanos`. */
@@ -477,12 +485,21 @@ internal class NativeIslandsContainer(
             motions = layout.motions,
             pageTime = pageTime(frameTimeNanos),
             touch = touch,
+            shift = snapshotShift(view),
         )
+    }
+
+    /** How far a launch snapshot's islands move to stay where they were in the window; none for a page's layout. */
+    private fun snapshotShift(view: WebView): Pair<Float, Float> {
+        val (savedX, savedY) = layout.webViewOrigin ?: return 0f to 0f
+        val origin = IntArray(2)
+        view.getLocationInWindow(origin)
+        return origin[0] - savedX * density to origin[1] - savedY * density
     }
 
     private fun repositionAll(view: WebView, frameTimeNanos: Long = clock.now()) {
         val (scrollX, scrollY) = documentScrollOf(view)
-        placedFor = Viewport(view.width, view.height, scrollX, scrollY, currentWebScale(view))
+        placedFor = Viewport(view.width, view.height, scrollX, scrollY, currentWebScale(view), snapshotShift(view))
         repositionHosts(hosts.keys, projection(view, frameTimeNanos))
     }
 

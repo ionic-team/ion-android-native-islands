@@ -34,6 +34,12 @@ internal object NativeIslandsLaunchCache {
         val canvasColor: String?,
         val order: List<String>,
         val entries: List<Entry>,
+        /**
+         * Where the WebView's top-left sat in its window when the snapshot was saved, CSS px. At launch the
+         * WebView can sit elsewhere for a few frames, such as below a status bar until the page asks to
+         * draw under it, while the page shows its islands where they will settle.
+         */
+        val webViewOrigin: Pair<Float, Float> = 0f to 0f,
     )
 
     /** The snapshot the app last saved; null when there is none to show. */
@@ -47,27 +53,59 @@ internal object NativeIslandsLaunchCache {
     }
 
     /** Saves the islands of `layout` that show at a fixed place, or clears the snapshot when it has none. */
-    fun save(context: Context?, layout: NILayout, properties: (id: String) -> Map<String, Any?>) {
-        val components = layout.components.associateBy { it.id }
-        val entries = layout.order.mapNotNull { id ->
-            val component = components[id] ?: return@mapNotNull null
-            val rect = component.rect ?: return@mapNotNull null
-            // The snapshot keeps only a square box: an island the page turns, sticks or clips is left out.
-            val shaped = component.transform != null || component.sticky != null || component.clips.isNotEmpty()
-            if (!component.active || shaped || component.scrollPath.isNotEmpty() || rect.width <= 0f || rect.height <= 0f) {
-                return@mapNotNull null
-            }
-            Entry(component, properties(id))
-        }
+    fun save(
+        context: Context?,
+        layout: NILayout,
+        webViewOrigin: Pair<Float, Float>,
+        properties: (id: String) -> Map<String, Any?>,
+    ) {
+        val entries = entries(layout, properties)
         // A launch screen without islands to show first must not show another screen's.
         val serialized = if (entries.isEmpty()) {
             null
         } else {
-            serialize(Snapshot(layout.canvasColor, entries.map { it.component.id }, entries)) ?: return
+            serialize(Snapshot(layout.canvasColor, entries.map { it.component.id }, entries, webViewOrigin)) ?: return
         }
         val prefs = context?.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE) ?: return
         prefs.edit { if (serialized == null) remove(STORAGE_KEY) else putString(STORAGE_KEY, serialized) }
     }
+
+    /**
+     * The islands of `layout` the snapshot can show as square boxes at a fixed place. A launch starts
+     * with every scroller at its top, where `rect` already puts an island, so one inside scrollers or
+     * clips is kept, without them, when they leave all of it showing. An island the page turns or
+     * sticks, or that its scrollers or clips would cut, is left out.
+     */
+    fun entries(layout: NILayout, properties: (id: String) -> Map<String, Any?>): List<Entry> {
+        val components = layout.components.associateBy { it.id }
+        val scrollers = layout.scrollContainers.associateBy { it.id }
+        return layout.order.mapNotNull { id ->
+            val component = components[id] ?: return@mapNotNull null
+            val rect = component.rect ?: return@mapNotNull null
+            if (!component.active || component.transform != null || component.sticky != null || rect.width <= 0f || rect.height <= 0f) {
+                return@mapNotNull null
+            }
+            val bounds = component.scrollPath.map { scrollers[it]?.let(::unmovedBox) ?: return@mapNotNull null } +
+                component.clips.map { unmovedBox(it) ?: return@mapNotNull null }
+            if (bounds.any { (box, space) -> space != component.coordinateSpace || !box.holds(rect) }) return@mapNotNull null
+            Entry(component.copy(scrollPath = emptyList(), clips = emptyList()), properties(id))
+        }
+    }
+
+    private fun unmovedBox(scroller: NIScrollContainer): Pair<IslandRect, NICoordinateSpace>? =
+        if (scroller.sticky != null || scroller.motionPath.isNotEmpty() || scroller.linear != NIPlaneMap.IDENTITY) {
+            null
+        } else {
+            scroller.rect to scroller.coordinateSpace
+        }
+
+    private fun unmovedBox(clip: NIRegion): Pair<IslandRect, NICoordinateSpace>? =
+        if (clip.sticky != null || clip.motionPath.isNotEmpty()) null else clip.rect to clip.coordinateSpace
+
+    // Half a CSS px of slack for the page's rounding.
+    private fun IslandRect.holds(inner: IslandRect): Boolean =
+        inner.x >= x - 0.5f && inner.y >= y - 0.5f &&
+            inner.x + inner.width <= x + width + 0.5f && inner.y + inner.height <= y + height + 0.5f
 
     fun serialize(snapshot: Snapshot): String? {
         val entriesArray = JSONArray()
@@ -107,6 +145,8 @@ internal object NativeIslandsLaunchCache {
             .put("order", JSONArray(snapshot.order))
             .put("entries", entriesArray)
         if (!snapshot.canvasColor.isNullOrEmpty()) root.put("canvasColor", snapshot.canvasColor)
+        val (originX, originY) = snapshot.webViewOrigin
+        root.put("webViewOrigin", JSONArray().put(originX.toDouble()).put(originY.toDouble()))
         return root.toString()
     }
 
@@ -148,6 +188,13 @@ internal object NativeIslandsLaunchCache {
             .mapNotNull { rawOrder.optString(it).takeIf(validIds::contains) }
         if (order.isEmpty()) return null
         val canvasColor = root.optString("canvasColor").takeIf(String::isNotEmpty)
-        return Snapshot(canvasColor = canvasColor, order = order, entries = entries)
+        val origin = root.optJSONArray("webViewOrigin")
+        val webViewOrigin = if (origin != null && origin.length() == 2) {
+            origin.optDouble(0).toFloat() to origin.optDouble(1).toFloat()
+        } else {
+            0f to 0f
+        }
+        if (!webViewOrigin.first.isFinite() || !webViewOrigin.second.isFinite()) return null
+        return Snapshot(canvasColor = canvasColor, order = order, entries = entries, webViewOrigin = webViewOrigin)
     }
 }

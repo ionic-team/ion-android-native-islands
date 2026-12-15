@@ -28,6 +28,7 @@ object NativeIslandsFirstFrame {
         val layer = Layer(activity, snapshot)
         val density = activity.resources.displayMetrics.density
         val entries = snapshot.entries.associateBy { it.component.id }
+        val (originX, originY) = snapshot.webViewOrigin
         // In the page's paint order, the underlay islands below the overlay ones.
         for (saved in snapshot.order.mapNotNull(entries::get).sortedBy { it.component.plane }) {
             val component = saved.component
@@ -45,10 +46,11 @@ object NativeIslandsFirstFrame {
             layer.addView(host, topLeft(1, 1))
             NIHostPlacement.layOut(host, component, rect, density)
             host.islandAlpha = component.opacity
-            // Where the container puts an unturned island on an unscrolled page, to the pixel.
+            // Where the container puts an unturned island on an unscrolled page, to the pixel, from where
+            // the WebView sat in the window when the snapshot was saved.
             host.place(
-                (rect.x * density).roundToInt().toFloat(),
-                (rect.y * density).roundToInt().toFloat(),
+                ((rect.x + originX) * density).roundToInt().toFloat(),
+                ((rect.y + originY) * density).roundToInt().toFloat(),
                 ceil(rect.width * density).toInt(),
                 ceil(rect.height * density).toInt(),
                 NIPlaneMap.IDENTITY,

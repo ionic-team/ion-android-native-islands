@@ -388,7 +388,12 @@ class NativeIslandsController(
         }
         if (components.isEmpty()) return
         val validIds = components.mapTo(HashSet()) { it.id }
-        shown = NILayout(components, snapshot.order.filter(validIds::contains), canvasColor = snapshot.canvasColor)
+        shown = NILayout(
+            components,
+            snapshot.order.filter(validIds::contains),
+            canvasColor = snapshot.canvasColor,
+            webViewOrigin = snapshot.webViewOrigin,
+        )
         container?.applyLedger(shown)
         launch = LaunchPhase.ShowingSnapshot
     }
@@ -418,7 +423,16 @@ class NativeIslandsController(
         mainHandler.post {
             launchSaveQueued = false
             if (disposed || !inLaunchWindow()) return@post
-            NativeIslandsLaunchCache.save(activityRef.get()?.applicationContext, shown, islands::properties)
+            val webView = webViewRef.get() ?: return@post
+            val origin = IntArray(2)
+            webView.getLocationInWindow(origin)
+            val density = webView.resources.displayMetrics.density
+            NativeIslandsLaunchCache.save(
+                webView.context.applicationContext,
+                shown,
+                origin[0] / density to origin[1] / density,
+                islands::properties,
+            )
         }
     }
 
